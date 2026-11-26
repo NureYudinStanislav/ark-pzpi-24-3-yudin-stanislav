@@ -11,7 +11,6 @@ from app.models.domain import User
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Створюємо таблиці при старті (якщо міграції ще не застосовані) та початкового адміна
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

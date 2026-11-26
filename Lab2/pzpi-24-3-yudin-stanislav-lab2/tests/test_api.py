@@ -11,13 +11,13 @@ ADMIN_PASSWORD = "AdminPassword123!"
 @pytest.mark.asyncio
 async def test_full_system_workflow():
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=15.0) as client:
-        # 1. Невдалий вхід -> 401
+        # Невдалий вхід -> 401
         bad_login = await client.post(
             "/auth/login", json={"email": ADMIN_EMAIL, "password": "wrong_password"}
         )
         assert bad_login.status_code == 401
 
-        # 2. Успішний вхід адміністратора -> JWT
+        # Успішний вхід адміністратора -> JWT
         login_res = await client.post(
             "/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
         )
@@ -25,7 +25,7 @@ async def test_full_system_workflow():
         token = login_res.json()["access_token"]
         auth_headers = {"Authorization": f"Bearer {token}"}
 
-        # 3. Створення вимірювального модуля з паспортом
+        # Створення вимірювального модуля з паспортом
         unique_sn = f"ESP32-TEST-{uuid.uuid4().hex[:6].upper()}"
         mod_res = await client.post(
             "/modules",
@@ -49,13 +49,13 @@ async def test_full_system_workflow():
         assert mod_res.status_code == 201
         module_id = mod_res.json()["id"]
 
-        # 4. Генерація IoT API-ключа для модуля
+        # Генерація IoT API-ключа для модуля
         key_res = await client.post(f"/modules/{module_id}/api-keys", headers=auth_headers)
         assert key_res.status_code == 201
         iot_api_key = key_res.json()["raw_api_key"]
         iot_headers = {"X-API-Key": iot_api_key}
 
-        # 5. Створення типу умов та профілю спостереження
+        # Створення типу умов та профілю спостереження
         cond_code = f"EXTREME_{uuid.uuid4().hex[:4].upper()}"
         cond_res = await client.post(
             "/condition-types",
@@ -82,7 +82,7 @@ async def test_full_system_workflow():
         assert prof_res.status_code == 201
         profile_id = prof_res.json()["id"]
 
-        # 6. Запуск сесії випробувань та перевірка заборони дублювання активної сесії (409)
+        # Запуск сесії випробувань та перевірка заборони дублювання активної сесії (409)
         sess_res = await client.post(
             "/sessions",
             headers=auth_headers,
@@ -107,13 +107,13 @@ async def test_full_system_workflow():
         )
         assert dup_sess_res.status_code == 409
 
-        # 7. Перевірка захисту IoT-ендпоінта невірним ключем -> 401
+        # Перевірка захисту IoT-ендпоінта невірним ключем -> 401
         bad_iot = await client.post(
             "/telemetry", headers={"X-API-Key": "invalid_key"}, json={"packets": []}
         )
         assert bad_iot.status_code in (401, 422)
 
-        # 8. Відправка телеметрії: 1 нормальний пакет + 1 дублікат + 1 аномальний (T=48.5°C > 40°C)
+        # Відправка телеметрії: 1 нормальний пакет + 1 дублікат + 1 аномальний (T=48.5°C > 40°C)
         t1 = datetime.now(timezone.utc)
         t2 = t1 + timedelta(seconds=10)
         telem_res = await client.post(
@@ -151,7 +151,7 @@ async def test_full_system_workflow():
         assert body["duplicates_skipped"] == 1
         assert len(body["anomalies_detected"]) == 2  # Перевищено і температуру, і вологість
 
-        # 9. Перевірка агрегованої аналітики (/summary) та CSV-експорту
+        # Перевірка агрегованої аналітики (/summary) та CSV-експорту
         sum_res = await client.get(f"/sessions/{session_id}/summary", headers=auth_headers)
         assert sum_res.status_code == 200
         assert sum_res.json()["records_count"] == 2
@@ -163,7 +163,7 @@ async def test_full_system_workflow():
         assert csv_res.status_code == 200
         assert "pkt-001" in csv_res.text and "pkt-002" in csv_res.text
 
-        # 10. Запит AI-діагностики (перевірка створення звіту у БД)
+        # Запит AI-діагностики (перевірка створення звіту у БД)
         diag_res = await client.post(
             f"/sessions/{session_id}/diagnostics", headers=auth_headers, json={}
         )

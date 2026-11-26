@@ -11,7 +11,7 @@ from app.schemas.dto import TelemetryPacketIn
 async def process_telemetry_batch(
     db: AsyncSession, module: Module, packets: list[TelemetryPacketIn]
 ) -> tuple[int, int, int, list[Anomaly]]:
-    # 1. Пошук єдиної активної сесії для модуля
+    # Пошук єдиної активної сесії для модуля
     session_stmt = select(TestSession).where(
         TestSession.module_id == module.id, TestSession.status == "active"
     )
@@ -24,7 +24,7 @@ async def process_telemetry_batch(
             detail=f"Активну серію випробувань для модуля '{module.serial_number}' не знайдено.",
         )
 
-    # 2. Завантаження технічного паспорта модуля
+    # Завантаження технічного паспорта модуля
     mod_stmt = (
         select(Module)
         .options(selectinload(Module.passport))
@@ -38,7 +38,7 @@ async def process_telemetry_batch(
     detected_anomalies: list[Anomaly] = []
 
     for pkt in packets:
-        # 3. Перевірка на дублікат (packet_id або recorded_at для цього модуля)
+        # Перевірка на дублікат (packet_id або recorded_at для цього модуля)
         dup_stmt = select(TelemetryRecord.id).where(
             TelemetryRecord.module_id == module.id,
             (TelemetryRecord.packet_id == pkt.packet_id)
@@ -48,7 +48,7 @@ async def process_telemetry_batch(
             duplicates_skipped += 1
             continue
 
-        # 4. Перевірка виходу за межі паспорта
+        # Перевірка виходу за межі паспорта
         packet_anomalies_data: list[tuple[str, str, Decimal, Decimal, str]] = []
         if passport:
             checks = [

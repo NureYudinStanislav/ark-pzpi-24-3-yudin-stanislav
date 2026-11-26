@@ -1,0 +1,933 @@
+﻿МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ
+УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра «Програмна інженерія»
+
+
+
+
+ЗВІТ
+до лабораторної роботи № 2
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Розробка бази даних для серверної частини системи та прикладного програмного інтерфейсу (API)»
+
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-3
+Юдін Станіслав Ігорович
+
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+
+
+Харків 2026
+1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень122.11.20260.1Розроблено UML та ER-діаграми проєкту225.11.20260.2Оформлено розділи 3 ОПИС ВИКОНАНОЇ РОБОТИ, 4 ВИСНОВКИ, 5 ВИКОРИСТАНІ ДЖЕРЕЛА, Додаток А, Додаток Б, Додаток В. Оформлено документ згідно ДСТУ 3008 2015. Оформлено додатки.
+2 ЗАВДАННЯ
+     Спроєктувати та реалізувати серверну частину й базу даних програмної системи для обліку впливу погодних умов на переносні вимірювальні модулі. У межах роботи необхідно:
+     ­ розробити архітектуру серверної частини системи, визначити моделі даних та зв’язки між ними;
+     ­ побудувати UML-діаграму прецедентів для серверної частини системи та ER-діаграму сутностей;
+     ­ спроєктувати реляційну базу даних (PostgreSQL), привести її до третьої нормальної форми (3NF), визначити обмеження цілісності й побудувати діаграму структури БД;
+     ­ реалізувати шар доступу до даних із використанням асинхронного ORM (SQLAlchemy) для виконання CRUD-операцій та бізнес-логіки (дедуплікація пакетів телеметрії, виявлення аномалій за технічним паспортом модуля, формування діагностичних звітів за допомогою LLM);
+     ­ розробити RESTful Web API (FastAPI) для взаємодії з клієнтськими застосунками та IoT-модулями (ESP32), забезпечити автентифікацію (JWT Bearer та API-ключі) і створити специфікацію API (OpenAPI / Swagger);
+     ­ виконати тестування створеної програмної реалізації та перевірити коректність взаємодії API з базою даних.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+     3.1 Інженерні та архітектурні рішення
+     Серверну частину програмної системи для обліку впливу погодних умов на переносні вимірювальні модулі побудовано за чотиришаровою архітектурою (Layered Architecture) з чітким розділенням відповідальності:
+     1. Шар представлення та маршрутизації (app/api/v1/): реалізований на базі фреймворку FastAPI. Відповідає за прийом HTTP-запитів, первинну валідацію вхідних JSON-пакетів через Pydantic v2 (app/schemas/dto.py) [4], перевірку прав доступу (deps.py) та формування відповідей згідно зі специфікацією OpenAPI 3.1.
+     2. Шар бізнес-логіки (app/services/): інкапсулює прикладні правила предметної області:
+­ telemetry_service.py – пакетна обробка даних від IoT-модулів, дедуплікація вимірювань за packet_id та часовою міткою recorded_at, автоматичне порівняння показників із граничними межами технічного паспорта модуля та реєстрація кліматичних аномалій;
+­ analytics_service.py – обчислення агрегованих статистичних метрик (MIN, MAX, AVG) за серією випробувань і порівняльний аналіз двох серій;
+­ llm_service.py – інтеграція з Google Gemini API (google-genai) для формування технічних висновків щодо причин збою сенсорів із механізмом graceful degradation (таймаут 10 с та збереження статусу помилки в БД без блокування роботи сервера) [6].
+     3. Шар доступу до даних (app/db/, app/models/): побудований на базі асинхронного ORM SQLAlchemy 2.0 (AsyncIO) та драйвера asyncpg для взаємодії з реляційною СКБД PostgreSQL 15 [2, 3].
+     4. Безпека та розмежування клієнтів (app/core/security.py):
+­ веб/мобільні клієнти (користувачі): автентифікація за схемою JWT Bearer (хешування паролів алгоритмом bcrypt), рольова модель (admin та researcher) [7];
+­ IoT-пристрої (ESP32): автентифікація за заголовком X-API-Key (у БД зберігаються лише SHA-256 хеші ключів із підтримкою миттєвого відкликання);
+­ журнал аудиту (audit_logs): фіксація критичних операцій безпеки (вхід у систему, випуск/відкликання ключів, невдалі спроби авторизації).
+     Проєктування та нормалізація бази даних (3NF)
+     Схема бази даних складається з 11 нормалізованих таблиць, приведених до третьої нормальної форми (3NF):
+     ­ 1NF: усі атрибути атомарні, відсутні повторювані групи (пакет телеметрії розбивається на окремі записи в telemetry_records), кожна таблиця має первинний ключ id;
+     ­ 2NF: усі неключові атрибути повністю функціонально залежать від первинного ключа (відсутні складені ключі з частковими залежностями);
+     ­ 3NF: усунуто транзитивні залежності – параметри технічного паспорта винесено в окрему таблицю module_passports (зв'язок 1:1 з modules), довідник умов середовища винесено в test_condition_types, налаштування опитування – в observation_profiles, а зафіксовані відхилення – в anomalies;
+     ­ обмеження цілісності: використано CHECK-обмеження на діапазони температур/вологості (min_temp < max_temp, вологість 0…100%), частковий унікальний індекс UNIQUE (module_id) WHERE status = 'active' у таблиці test_sessions (гарантує наявність не більше однієї активної серії випробувань на один пристрій) та унікальні індекси (module_id, packet_id) і (module_id, recorded_at) у telemetry_records для захисту від дублювання даних при повторній відправці пакетів.
+
+
+
+3.2 Специфікація REST API
+     Базовий префікс усіх ендпоінтів: /api/v1. Формат обміну даними: application/json (експорт вибірки також підтримує text/csv) [1, 8].
+     Таблиця 3.1 – Специфікація ендпоінтів REST API серверної частини системи
+ГрупаМетодЕндпоінтАвторизаціяПризначення та параметриAuthPOST/auth/loginПублічнийВхід користувача (email, password), повертає access_token (JWT)AuthGET/auth/meBearerОтримання профілю поточного автентифікованого користувачаUsersPOST/usersBearer (admin)Реєстрація нового дослідника або адміністратораUsersGET/usersBearer (admin)Отримання списку всіх користувачів системиUsersPATCH/users/{user_id}Bearer (admin)Зміна ролі (role) або блокування облікового запису (is_active)ModulesPOST/modulesBearerРеєстрація вимірювального модуля та його технічного паспортаModulesGET/modulesBearerСписок модулів з паспортами (параметр status_filter)ModulesPUT/modules/{module_id}/passportBearerСтворення або оновлення паспортних порогів (температура, вологість, тиск, IP-клас)ModulesPOST/modules/{module_id}/api-keysBearer (admin)Генерація нового X-API-Key для ESP32ModulesDELETE/modules/{module_id}/api-keys/{key_id}Bearer (admin)Відкликання (revoked_at) скомпрометованого ключа пристрою
+Продовження таблиці 3.1
+ГрупаМетодЕндпоінтАвторизаціяПризначення та параметриProfilesPOST / GET/condition-typesBearerКерування довідником погодних умов випробуваньProfilesPOST / GET/profilesBearerКерування профілями спостереження (інтервал опитування, допуск)SessionsPOST/sessionsBearerЗапуск нової активної серії випробувань для модуля (409, якщо вже є активна)SessionsPOST/sessions/{session_id}/completeBearerЗавершення активної серії випробувань (status = completed)SessionsGET/sessions/{session_id}/summaryBearerАгрегована статистика (min, max, avg) та кількість аномалійSessionsGET/sessions/compareBearerПорівняння двох серій (?session_a=1&session_b=2) з розрахунком дельтиTelemetryPOST/telemetryX-API-KeyПакетний прийом телеметрії від ESP32, дедуплікація та детекція аномалійTelemetryGET/sessions/{session_id}/telemetryBearerОтримання часового ряду телеметрії з пагінацією (limit, offset)TelemetryGET/sessions/{session_id}/telemetry/exportBearerЕкспорт даних випробувань у форматі csv або json (?format=csv)DiagnosticsGET/sessions/{session_id}/anomaliesBearerПерелік зафіксованих порушень паспортних меж у межах сесіїDiagnosticsPOST/sessions/{session_id}/diagnosticsBearerГенерація AI-звіту про причини збою та рекомендації через Gemini API
+Продовження таблиці 3.1
+ГрупаМетодЕндпоінтАвторизаціяПризначення та параметриAuditGET/audit-logsBearer (admin)Перегляд журналу подій безпеки системи
+     Приклад запиту та відповіді (POST /api/v1/telemetry)
+     Запит (від IoT-модуля ESP32):
+      {
+        "packets": [
+          {
+            "packet_id": "pkt-001",
+            "recorded_at": "2026-11-25T17:10:00Z",
+            "temperature": 24.5,
+            "humidity": 55.0,
+            "pressure_hpa": 1013.2
+          },
+          {
+            "packet_id": "pkt-002",
+            "recorded_at": "2026-11-25T17:10:10Z",
+            "temperature": 48.5,
+            "humidity": 92.0,
+            "pressure_hpa": 1010.0
+          }
+        ]
+      }
+
+     Відповідь сервера (HTTP 201 Created):
+      {
+        "session_id": 1,
+        "accepted_count": 2,
+        "duplicates_skipped": 0,
+        "anomalies_detected": [
+          {
+            "id": 1,
+            "session_id": 1,
+            "telemetry_id": 2,
+            "parameter_name": "temperature",
+            "limit_type": "max",
+            "recorded_value": "48.50",
+            "passport_limit": "40.00",
+            "severity": "critical",
+            "description": "Перевищено максимальний паспортний поріг 'temperature': зафіксовано 48.5°C (межа: 40.0°C).",
+            "detected_at": "2026-11-25T17:10:11.104Z"
+          }
+        ]
+      }
+
+     3.3 Фрагменти програмного коду
+     1. Логіка взаємодії серверної частини з БД (app/services/telemetry_service.py)
+     Фрагмент демонструє асинхронну роботу з AsyncSession SQLAlchemy: завантаження технічного паспорта через selectinload, перевірку унікальності пакета (дедуплікацію), транзакційне збереження телеметрії та пов'язаних аномалій.
+      async def process_telemetry_batch(
+          db: AsyncSession, module: Module, packets: list[TelemetryPacketIn]
+      ) -> tuple[int, int, int, list[Anomaly]]:
+          # 1. Пошук єдиної активної сесії для модуля
+          session_stmt = select(TestSession).where(
+              TestSession.module_id == module.id, TestSession.status == "active"
+          )
+          active_session = (await db.execute(session_stmt)).scalar_one_or_none()
+          if not active_session:
+              raise HTTPException(
+                  status_code=status.HTTP_409_CONFLICT,
+                  detail=f"Активну серію випробувань для модуля '{module.serial_number}' не знайдено.",
+              )
+      
+          # 2. Завантаження технічного паспорта модуля (eager loading)
+          mod_stmt = select(Module).options(selectinload(Module.passport)).where(Module.id == module.id)
+          passport = (await db.execute(mod_stmt)).scalar_one().passport
+      
+          accepted_count, duplicates_skipped = 0, 0
+          detected_anomalies: list[Anomaly] = []
+      
+          for pkt in packets:
+              # 3. Перевірка на дублікат у БД
+              dup_stmt = select(TelemetryRecord.id).where(
+                  TelemetryRecord.module_id == module.id,
+                  (TelemetryRecord.packet_id == pkt.packet_id)
+                  | (TelemetryRecord.recorded_at == pkt.recorded_at),
+              )
+              if (await db.execute(dup_stmt)).first():
+                  duplicates_skipped += 1
+                  continue
+      
+              # 4. Валідація показників за межами паспорта та запис у БД
+              record = TelemetryRecord(
+                  session_id=active_session.id,
+                  module_id=module.id,
+                  packet_id=pkt.packet_id,
+                  recorded_at=pkt.recorded_at,
+                  temperature=pkt.temperature,
+                  humidity=pkt.humidity,
+                  pressure_hpa=pkt.pressure_hpa,
+                  is_valid=True,
+              )
+              db.add(record)
+              await db.flush()
+              accepted_count += 1
+      
+              if passport and pkt.temperature > passport.max_temp:
+                  record.is_valid = False
+                  anomaly = Anomaly(
+                      session_id=active_session.id,
+                      telemetry_id=record.id,
+                      parameter_name="temperature",
+                      limit_type="max",
+                      recorded_value=pkt.temperature,
+                      passport_limit=passport.max_temp,
+                      severity="critical" if (pkt.temperature - passport.max_temp) > Decimal("5.0") else "warning",
+                      description=f"Перевищено максимальний паспортний поріг 'temperature': {pkt.temperature}°C.",
+                  )
+                  db.add(anomaly)
+                  detected_anomalies.append(anomaly)
+      
+          await db.commit()
+          return active_session.id, accepted_count, duplicates_skipped, detected_anomalies
+
+     2. Логіка взаємодії серверної частини з клієнтами (app/api/v1/telemetry.py та app/api/deps.py)
+     Фрагмент демонструє обробку REST-запиту від IoT-клієнта з перевіркою заголовка X-API-Key через механізм залежностей FastAPI (Depends) та валідацією тіла запиту через Pydantic-схему TelemetryBatchIn.
+      # Перевірка X-API-Key у шарі залежностей (app/api/deps.py)
+      async def get_current_iot_module(
+          request: Request,
+          x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+          db: AsyncSession = Depends(get_db),
+      ) -> Module:
+          if not x_api_key:
+              raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Відсутній заголовок X-API-Key.")
+      
+          key_hash = hash_api_key(x_api_key)
+          stmt = select(IoTApiKey).where(IoTApiKey.key_hash == key_hash, IoTApiKey.revoked_at.is_(None))
+          api_key_obj = (await db.execute(stmt)).scalar_one_or_none()
+          if not api_key_obj:
+              raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Недійсний або відкликаний API-ключ.")
+      
+          module = await db.get(Module, api_key_obj.module_id)
+          if not module or module.status != "active":
+              raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Модуль неактивний.")
+          return module
+      
+      
+      # Ендпоінт прийому пакета телеметрії (app/api/v1/telemetry.py)
+      @router.post("/telemetry", response_model=TelemetryIngestResponse, status_code=status.HTTP_201_CREATED)
+      async def ingest_telemetry(
+          batch: TelemetryBatchIn,
+          module: Module = Depends(get_current_iot_module),
+          db: AsyncSession = Depends(get_db),
+      ):
+          session_id, accepted, skipped, anomalies = await process_telemetry_batch(db, module, batch.packets)
+          return TelemetryIngestResponse(
+              session_id=session_id,
+              accepted_count=accepted,
+              duplicates_skipped=skipped,
+              anomalies_detected=anomalies,
+          )
+
+     3.4 Графічні ілюстрації
+     Для формалізації функціональних вимог до серверної частини, визначення меж взаємодії між клієнтськими вузлами та проєктування реляційної схеми зберігання даних було побудовано комплекс графічних моделей у нотаціях UML та ER.
+     Поведінкову модель серверної частини та розподіл повноважень між зовнішніми акторами наведено на рисунку 3.1 (див. с.11).
+
+Рисунок 3.1 – UML-діаграма прецедентів серверної частини (Use Case Diagram)
+
+     Як видно з діаграми прецедентів (рисунок 3.1), у системі побудовано трирівневу ієрархію успадкування (узагальнення) ролей внутрішніх акторів та виокремлено дві зовнішні системи. Базовим актором є Користувач, якому доступний прецедент автентифікації за допомогою JWT-токена. Від нього успадковується роль Оператора / Дослідника, яка розширює базові права повним циклом супроводу випробувань: керуванням вимірювальними модулями та їхніми технічними паспортами, налаштуванням типів умов і профілів спостереження, запуском і завершенням серій випробувань, агрегацією, порівнянням та вивантаженням телеметрії, переглядом журналу аномалій та ініціюванням AI-діагностики. На вершині ієрархії перебуває Адміністратор, який успадковує всі повноваження оператора/дослідника та доповнює їх функціями керування обліковими записами, випуску й відкликання API-ключів IoT-пристроїв, а також перегляду системного аудит-логу. Окремим зовнішнім актором виступає IoT-модуль (ESP32), що здійснює пакетну передачу телеметрії (з автоматичним включенням перевірки API-ключа та валідації за профілем), а також Зовнішній сервіс LLM, до якого сервер звертається для генерації діагностичних висновків.
+     Для переходу від функціональних вимог до проєктування сховища даних було сформовано концептуальну модель сутностей предметної області та зв’язків між ними (рисунок 3.2 (див. с.13)).
+
+Рисунок 3.2 – ER-діаграма сутностей предметної області (концептуальна модель)
+
+     Концептуальна модель (рисунок 3.2) відображає ключові бізнес-сутності та кардинальність зв’язків. Центральною сутністю обладнання є вимірювальний модуль (Module), пов’язаний із технічним паспортом (ModulePassport) відношенням «один до одного» (1:1), що дозволяє чітко відокремити облікові реквізити пристрою від його граничних експлуатаційних характеристик. Історія випробувань організована через сутність серії випробувань (TestSession), яка поєднує конкретний пристрій, оператора (User) та регламент опитування (ObservationProfile). Кожна серія накопичує потік телеметричних вимірювань (TelemetryRecord), на основі яких формуються записи про кліматичні відхилення (Anomaly) та діагностичні звіти (AIDiagnosticReport).
+     На основі концептуальної моделі та правил нормалізації до третьої нормальної форми (3NF) спроєктовано фізичну схему реляційної бази даних у СКБД PostgreSQL 15, згенеровану безпосередньо з розгорнутого примірника БД (рисунок 3.3 (див. с.15)) [3].
+
+Рисунок 3.3 – Діаграма фізичної структури бази даних PostgreSQL (3NF)
+
+     Фізична структура бази даних (рисунок 3.3) містить 11 взаємопов’язаних таблиць із суворою типізацією атрибутів і контролем посилальної цілісності через зовнішні ключі (FK). Для забезпечення високої точності вимірювань кліматичні величини зберігаються у форматі з фіксованою крапкою (NUMERIC), часові мітки містять інформацію про часовий пояс (TIMESTAMPTZ), а неструктуровані знімки контексту для AI-діагностики та деталі подій безпеки розміщені у полях типу JSONB. Поєднання наведених діаграм забезпечує повну узгодженість між бізнес-логікою REST API, об’єктно-реляційним відображенням у SQLAlchemy та фізичним рівнем зберігання даних.
+     4 ВИСНОВКИ
+     Спроєктовано та програмно реалізовано серверну частину й реляційну базу даних програмної системи для обліку впливу погодних умов на переносні вимірювальні модулі. У ході виконання лабораторної роботи закріплено практичні навички побудови чотиришарової архітектури вебзастосунків, моделювання поведінки системи за допомогою UML-діаграми прецедентів, концептуального й фізичного проєктування баз даних у PostgreSQL із приведенням схеми до третьої нормальної форми (3NF) та забезпеченням посилальної цілісності. Реалізовано асинхронний шар доступу до даних на базі ORM SQLAlchemy 2.0, бізнес-логіку пакетної дедуплікації телеметрії, автоматичного виявлення кліматичних аномалій за технічним паспортом пристрою та формування аналітичних висновків із використанням Google Gemini API. Розроблений RESTful API на базі фреймворку FastAPI із підтримкою автентифікації JWT Bearer і SHA-256 API-ключів успішно верифіковано за допомогою інтеграційних автотестів (Pytest) та інтерактивної документації Swagger UI, що створює надійну серверну основу для подальшої інтеграції клієнтських застосунків та апаратних вузлів ESP32.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. FastAPI framework, high performance, easy to learn, fast to code, ready for production : офіційна документація. URL: https://fastapi.tiangolo.com/ (дата звернення: 25.11.2026).
+     2. SQLAlchemy 2.0 Documentation – Asynchronous I/O (asyncio) : офіційна документація. URL: https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html (дата звернення: 25.11.2026).
+     3. PostgreSQL 15 Documentation: офіційна документація СКБД. URL: https://www.postgresql.org/docs/15/ (дата звернення: 25.11.2026).
+     4. Pydantic V2 Documentation – Data validation using Python type hints : офіційна документація. URL: https://docs.pydantic.dev/latest/ (дата звернення: 25.11.2026).
+     5. Docker Documentation – Overview of Docker Compose : офіційна документація. URL: https://docs.docker.com/compose/ (дата звернення: 25.11.2026).
+     6. Gemini API Documentation – Google AI for Developers : офіційна документація. URL: https://ai.google.dev/gemini-api/docs (дата звернення: 25.11.2026).
+     7. RFC 7519. JSON Web Token (JWT) / M. Jones, J. Bradley, N. Sakimura. Internet Engineering Task Force (IETF), 2015. URL: https://datatracker.ietf.org/doc/html/rfc7519 (дата звернення: 25.11.2026).
+     8. OpenAPI Specification v3.1.0 / OpenAPI Initiative. URL: https://spec.openapis.org/oas/v3.1.0 (дата звернення: 25.11.2026).
+     9. ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Загальні положення та правила складання. Київ: ДП «УкрНДНЦ», 2015. 17 с.
+
+
+ДОДАТОК А
+Відеозапис
+Відеозапис презентації результатів лабораторної роботи: https://youtu.be/rLwOWWuzrzk
+Хронологічний опис відеозапису:
+00:00 – Вступ, тема, мета роботи та технологічний стек серверної частини
+00:47 – Огляд графічних моделей системи
+02:43 – Огляд чотиришарової архітектури проєкту у VS Code, модулів бізнес-логіки та правил посилальної цілісності БД
+06:25 – Огляд та запуск автоматизованих модульних (test_unit.py) і функціональних (test_api.py) тестів через Pytest у Docker
+07:42 – Демонстрація взаємодії клієнтів та IoT-модуля з REST API у Swagger UI
+11:31 – Перевірка збережених даних, зафіксованих аномалій та журналу аудиту в СКБД PostgreSQL через DBeaver
+12:28 – Підсумки виконання лабораторної роботи
+
+
+ДОДАТОК Б
+Графічні матеріали
+
+Рисунок Б.1 – UML-діаграма прецедентів серверної частини (Use Case Diagram)
+
+Рисунок Б.2 – ER-діаграма сутностей предметної області (концептуальна модель)
+
+
+
+
+
+Рисунок Б.3 – Діаграма фізичної структури бази даних PostgreSQL (3NF)
+
+
+ДОДАТОК В
+Програмний код
+В.1 Опис об’єктно-реляційних моделей бази даних (ORM) (app/models/domain.py)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab2/pzpi-24-3-yudin-stanislav-lab2/app/models/domain.py
+1    from datetime import datetime
+2    from decimal import Decimal
+3    from sqlalchemy import (
+4        BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey,
+5        Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+6    )
+7    from sqlalchemy.dialects.postgresql import JSONB
+8    from sqlalchemy.orm import Mapped, mapped_column, relationship
+9    from app.db.session import Base
+10   
+11   
+12   class User(Base):
+13       __tablename__ = "users"
+14   
+15       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+16       email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+17       password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+18       full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+19       role: Mapped[str] = mapped_column(String(30), nullable=False, default="researcher")
+20       is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+21       created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+22   
+23       __table_args__ = (
+24           CheckConstraint("role IN ('admin', 'researcher')", name="ck_users_role"),
+25       )
+26   
+27   
+28   class Module(Base):
+29       __tablename__ = "modules"
+30   
+31       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+32       serial_number: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+33       name: Mapped[str] = mapped_column(String(150), nullable=False)
+34       status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
+35       created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+36   
+37       passport: Mapped["ModulePassport | None"] = relationship(
+38           back_populates="module", uselist=False, cascade="all, delete-orphan"
+39       )
+40       api_keys: Mapped[list["IoTApiKey"]] = relationship(back_populates="module", cascade="all, delete-orphan")
+41   
+42       __table_args__ = (
+43           CheckConstraint("status IN ('active', 'maintenance', 'inactive')", name="ck_modules_status"),
+44       )
+45   
+46   
+47   class ModulePassport(Base):
+48       __tablename__ = "module_passports"
+49   
+50       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+51       module_id: Mapped[int] = mapped_column(
+52           ForeignKey("modules.id", ondelete="CASCADE"), unique=True, nullable=False
+53       )
+54       min_temp: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+55       max_temp: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+56       min_humidity: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+57       max_humidity: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+58       min_pressure_hpa: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+59       max_pressure_hpa: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+60       ip_protection_class: Mapped[str] = mapped_column(String(20), nullable=False)
+61       firmware_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+62   
+63       module: Mapped["Module"] = relationship(back_populates="passport")
+64   
+65       __table_args__ = (
+66           CheckConstraint("min_temp < max_temp", name="ck_passport_temp_range"),
+67           CheckConstraint("min_humidity >= 0 AND min_humidity < max_humidity AND max_humidity <= 100", name="ck_passport_humidity_range"),
+68           CheckConstraint("min_pressure_hpa < max_pressure_hpa", name="ck_passport_pressure_range"),
+69       )
+70   
+71   
+72   class IoTApiKey(Base):
+73       __tablename__ = "iot_api_keys"
+74   
+75       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+76       module_id: Mapped[int] = mapped_column(ForeignKey("modules.id", ondelete="CASCADE"), nullable=False)
+77       key_prefix: Mapped[str] = mapped_column(String(12), nullable=False)
+78       key_hash: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+79       created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+80       revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+81   
+82       module: Mapped["Module"] = relationship(back_populates="api_keys")
+83   
+84   
+85   class TestConditionType(Base):
+86       __tablename__ = "test_condition_types"
+87   
+88       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+89       code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+90       name: Mapped[str] = mapped_column(String(150), nullable=False)
+91       description: Mapped[str | None] = mapped_column(Text, nullable=True)
+92   
+93   
+94   class ObservationProfile(Base):
+95       __tablename__ = "observation_profiles"
+96   
+97       id: Mapped[int] = mapped_column(Integer, primary_key=True)
+98       condition_type_id: Mapped[int] = mapped_column(ForeignKey("test_condition_types.id"), nullable=False)
+99       name: Mapped[str] = mapped_column(String(150), nullable=False)
+100      sampling_interval_sec: Mapped[int] = mapped_column(Integer, nullable=False)
+101      alert_margin_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0.00"), nullable=False)
+102      description: Mapped[str | None] = mapped_column(Text, nullable=True)
+103  
+104      __table_args__ = (
+105          CheckConstraint("sampling_interval_sec > 0", name="ck_profile_sampling_interval"),
+106      )
+107  
+108  
+109  class TestSession(Base):
+110      __tablename__ = "test_sessions"
+111  
+112      id: Mapped[int] = mapped_column(Integer, primary_key=True)
+113      module_id: Mapped[int] = mapped_column(ForeignKey("modules.id"), nullable=False)
+114      profile_id: Mapped[int] = mapped_column(ForeignKey("observation_profiles.id"), nullable=False)
+115      operator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+116      title: Mapped[str] = mapped_column(String(200), nullable=False)
+117      location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+118      status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
+119      started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+120      ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+121  
+122      __table_args__ = (
+123          CheckConstraint("status IN ('active', 'completed', 'aborted')", name="ck_sessions_status"),
+124          Index(
+125              "uq_active_session_per_module",
+126              "module_id",
+127              unique=True,
+128              postgresql_where=text("status = 'active'")
+129          ),
+130      )
+131  
+132  
+133  class TelemetryRecord(Base):
+134      __tablename__ = "telemetry_records"
+135  
+136      id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+137      session_id: Mapped[int] = mapped_column(ForeignKey("test_sessions.id", ondelete="CASCADE"), nullable=False)
+138      module_id: Mapped[int] = mapped_column(ForeignKey("modules.id"), nullable=False)
+139      packet_id: Mapped[str] = mapped_column(String(64), nullable=False)
+140      recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+141      received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+142      temperature: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+143      humidity: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+144      pressure_hpa: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+145      is_valid: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+146  
+147      __table_args__ = (
+148          UniqueConstraint("module_id", "packet_id", name="uq_telemetry_module_packet"),
+149          UniqueConstraint("module_id", "recorded_at", name="uq_telemetry_module_recorded_at"),
+150          Index("idx_telemetry_module_recorded_desc", "module_id", recorded_at.desc()),
+151      )
+152  
+153  
+154  class Anomaly(Base):
+155      __tablename__ = "anomalies"
+156  
+157      id: Mapped[int] = mapped_column(Integer, primary_key=True)
+158      session_id: Mapped[int] = mapped_column(ForeignKey("test_sessions.id", ondelete="CASCADE"), nullable=False)
+159      telemetry_id: Mapped[int] = mapped_column(ForeignKey("telemetry_records.id", ondelete="CASCADE"), nullable=False)
+160      parameter_name: Mapped[str] = mapped_column(String(30), nullable=False)
+161      limit_type: Mapped[str] = mapped_column(String(10), nullable=False)
+162      recorded_value: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+163      passport_limit: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+164      severity: Mapped[str] = mapped_column(String(20), nullable=False)
+165      description: Mapped[str] = mapped_column(Text, nullable=False)
+166      detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+167  
+168      __table_args__ = (
+169          CheckConstraint("parameter_name IN ('temperature', 'humidity', 'pressure_hpa')", name="ck_anomaly_param"),
+170          CheckConstraint("limit_type IN ('min', 'max')", name="ck_anomaly_limit_type"),
+171          CheckConstraint("severity IN ('warning', 'critical')", name="ck_anomaly_severity"),
+172      )
+173  
+174  
+175  class AIDiagnosticReport(Base):
+176      __tablename__ = "ai_diagnostic_reports"
+177  
+178      id: Mapped[int] = mapped_column(Integer, primary_key=True)
+179      session_id: Mapped[int] = mapped_column(ForeignKey("test_sessions.id", ondelete="CASCADE"), nullable=False)
+180      anomaly_id: Mapped[int | None] = mapped_column(ForeignKey("anomalies.id"), nullable=True)
+181      requested_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+182      status: Mapped[str] = mapped_column(String(20), nullable=False)
+183      context_snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
+184      root_cause_analysis: Mapped[str | None] = mapped_column(Text, nullable=True)
+185      recommendations: Mapped[str | None] = mapped_column(Text, nullable=True)
+186      error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+187      model_name: Mapped[str] = mapped_column(String(100), nullable=False)
+188      created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+189  
+190      __table_args__ = (
+191          CheckConstraint("status IN ('success', 'error')", name="ck_ai_report_status"),
+192      )
+193  
+194  
+195  class AuditLog(Base):
+196      __tablename__ = "audit_logs"
+197  
+198      id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+199      user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+200      action: Mapped[str] = mapped_column(String(100), nullable=False)
+201      success: Mapped[bool] = mapped_column(Boolean, nullable=False)
+202      entity_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+203      entity_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+204      ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
+205      details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+206      created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+В.2 Сервіс обробки телеметрії, дедуплікації та виявлення аномалій (app/services/telemetry_service.py)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab2/pzpi-24-3-yudin-stanislav-lab2/app/services/telemetry_service.py
+1    from decimal import Decimal
+2    from fastapi import HTTPException, status
+3    from sqlalchemy import select
+4    from sqlalchemy.ext.asyncio import AsyncSession
+5    from sqlalchemy.orm import selectinload
+6    
+7    from app.models.domain import Anomaly, Module, TelemetryRecord, TestSession
+8    from app.schemas.dto import TelemetryPacketIn
+9    
+10   
+11   async def process_telemetry_batch(
+12       db: AsyncSession, module: Module, packets: list[TelemetryPacketIn]
+13   ) -> tuple[int, int, int, list[Anomaly]]:
+14       # 1. Пошук єдиної активної сесії для модуля
+15       session_stmt = select(TestSession).where(
+16           TestSession.module_id == module.id, TestSession.status == "active"
+17       )
+18       session_res = await db.execute(session_stmt)
+19       active_session = session_res.scalar_one_or_none()
+20   
+21       if not active_session:
+22           raise HTTPException(
+23               status_code=status.HTTP_409_CONFLICT,
+24               detail=f"Активну серію випробувань для модуля '{module.serial_number}' не знайдено.",
+25           )
+26   
+27       # 2. Завантаження технічного паспорта модуля
+28       mod_stmt = (
+29           select(Module)
+30           .options(selectinload(Module.passport))
+31           .where(Module.id == module.id)
+32       )
+33       mod_with_passport = (await db.execute(mod_stmt)).scalar_one()
+34       passport = mod_with_passport.passport
+35   
+36       accepted_count = 0
+37       duplicates_skipped = 0
+38       detected_anomalies: list[Anomaly] = []
+39   
+40       for pkt in packets:
+41           # 3. Перевірка на дублікат (packet_id або recorded_at для цього модуля)
+42           dup_stmt = select(TelemetryRecord.id).where(
+43               TelemetryRecord.module_id == module.id,
+44               (TelemetryRecord.packet_id == pkt.packet_id)
+45               | (TelemetryRecord.recorded_at == pkt.recorded_at),
+46           )
+47           if (await db.execute(dup_stmt)).first():
+48               duplicates_skipped += 1
+49               continue
+50   
+51           # 4. Перевірка виходу за межі паспорта
+52           packet_anomalies_data: list[tuple[str, str, Decimal, Decimal, str]] = []
+53           if passport:
+54               checks = [
+55                   ("temperature", "min", pkt.temperature, passport.min_temp, pkt.temperature < passport.min_temp, "°C"),
+56                   ("temperature", "max", pkt.temperature, passport.max_temp, pkt.temperature > passport.max_temp, "°C"),
+57                   ("humidity", "min", pkt.humidity, passport.min_humidity, pkt.humidity < passport.min_humidity, "%"),
+58                   ("humidity", "max", pkt.humidity, passport.max_humidity, pkt.humidity > passport.max_humidity, "%"),
+59                   ("pressure_hpa", "min", pkt.pressure_hpa, passport.min_pressure_hpa, pkt.pressure_hpa < passport.min_pressure_hpa, " гПа"),
+60                   ("pressure_hpa", "max", pkt.pressure_hpa, passport.max_pressure_hpa, pkt.pressure_hpa > passport.max_pressure_hpa, " гПа"),
+61               ]
+62               for param, l_type, val, limit_val, is_violated, unit in checks:
+63                   if is_violated:
+64                       diff = abs(val - limit_val)
+65                       severity = "critical" if diff > Decimal("5.0") else "warning"
+66                       direction = "Перевищено максимальний" if l_type == "max" else "Порушено мінімальний"
+67                       desc = f"{direction} паспортний поріг '{param}': зафіксовано {val}{unit} (межа: {limit_val}{unit})."
+68                       packet_anomalies_data.append((param, l_type, val, limit_val, severity, desc))
+69   
+70           record = TelemetryRecord(
+71               session_id=active_session.id,
+72               module_id=module.id,
+73               packet_id=pkt.packet_id,
+74               recorded_at=pkt.recorded_at,
+75               temperature=pkt.temperature,
+76               humidity=pkt.humidity,
+77               pressure_hpa=pkt.pressure_hpa,
+78               is_valid=len(packet_anomalies_data) == 0,
+79           )
+80           db.add(record)
+81           await db.flush()  # Отримуємо record.id без завершення транзакції
+82           accepted_count += 1
+83   
+84           for param, l_type, val, limit_val, severity, desc in packet_anomalies_data:
+85               anomaly = Anomaly(
+86                   session_id=active_session.id,
+87                   telemetry_id=record.id,
+88                   parameter_name=param,
+89                   limit_type=l_type,
+90                   recorded_value=val,
+91                   passport_limit=limit_val,
+92                   severity=severity,
+93                   description=desc,
+94               )
+95               db.add(anomaly)
+96               detected_anomalies.append(anomaly)
+97   
+98       await db.commit()
+99       for a in detected_anomalies:
+100          await db.refresh(a)
+101  
+102      return active_session.id, accepted_count, duplicates_skipped, detected_anomalies
+В.3 Реалізація REST API та розмежування прав доступу (JWT і IoT API-ключі) (app/api/deps.py)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab2/pzpi-24-3-yudin-stanislav-lab2/app/api/deps.py
+1    from fastapi import Depends, Header, HTTPException, Request, status
+2    from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+3    import jwt
+4    from sqlalchemy import select
+5    from sqlalchemy.ext.asyncio import AsyncSession
+6    
+7    from app.core.config import settings
+8    from app.core.security import hash_api_key
+9    from app.db.session import get_db
+10   from app.models.domain import AuditLog, IoTApiKey, Module, User
+11   
+12   bearer_scheme = HTTPBearer(auto_error=False)
+13   
+14   
+15   async def log_audit(
+16       db: AsyncSession,
+17       action: str,
+18       success: bool,
+19       user_id: int | None = None,
+20       entity_type: str | None = None,
+21       entity_id: str | None = None,
+22       ip_address: str | None = None,
+23       details: dict | None = None,
+24   ) -> None:
+25       entry = AuditLog(
+26           user_id=user_id,
+27           action=action,
+28           success=success,
+29           entity_type=entity_type,
+30           entity_id=str(entity_id) if entity_id is not None else None,
+31           ip_address=ip_address,
+32           details=details,
+33       )
+34       db.add(entry)
+35       await db.commit()
+36   
+37   
+38   async def get_current_user(
+39       credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+40       db: AsyncSession = Depends(get_db),
+41   ) -> User:
+42       if not credentials:
+43           raise HTTPException(
+44               status_code=status.HTTP_401_UNAUTHORIZED,
+45               detail="Не надано токен автентифікації (Bearer token).",
+46           )
+47       try:
+48           payload = jwt.decode(
+49               credentials.credentials, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+50           )
+51           user_id = int(payload.get("sub"))
+52       except (jwt.PyJWTError, ValueError, TypeError):
+53           raise HTTPException(
+54               status_code=status.HTTP_401_UNAUTHORIZED,
+55               detail="Недійсний або прострочений токен доступу.",
+56           )
+57   
+58       user = await db.get(User, user_id)
+59       if not user or not user.is_active:
+60           raise HTTPException(
+61               status_code=status.HTTP_401_UNAUTHORIZED,
+62               detail="Обліковий запис користувача не знайдено або заблоковано.",
+63           )
+64       return user
+65   
+66   
+67   async def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
+68       if current_user.role != "admin":
+69           raise HTTPException(
+70               status_code=status.HTTP_403_FORBIDDEN,
+71               detail="Доступ заборонено: потрібні права адміністратора.",
+72           )
+73       return current_user
+74   
+75   
+76   async def get_current_iot_module(
+77       request: Request,
+78       x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+79       db: AsyncSession = Depends(get_db),
+80   ) -> Module:
+81       client_ip = request.client.host if request.client else None
+82       if not x_api_key:
+83           await log_audit(
+84               db, "IOT_AUTH_FAILED", False, ip_address=client_ip, details={"reason": "Missing X-API-Key"}
+85           )
+86           raise HTTPException(
+87               status_code=status.HTTP_401_UNAUTHORIZED,
+88               detail="Відсутній заголовок X-API-Key для IoT-пристрою.",
+89           )
+90   
+91       key_hash = hash_api_key(x_api_key)
+92       stmt = select(IoTApiKey).where(
+93           IoTApiKey.key_hash == key_hash, IoTApiKey.revoked_at.is_(None)
+94       )
+95       result = await db.execute(stmt)
+96       api_key_obj = result.scalar_one_or_none()
+97   
+98       if not api_key_obj:
+99           await log_audit(
+100              db,
+101              "IOT_AUTH_FAILED",
+102              False,
+103              ip_address=client_ip,
+104              details={"key_prefix": x_api_key[:12], "reason": "Invalid or revoked API key"},
+105          )
+106          raise HTTPException(
+107              status_code=status.HTTP_401_UNAUTHORIZED,
+108              detail="Недійсний або відкликаний API-ключ вимірювального модуля.",
+109          )
+110  
+111      module = await db.get(Module, api_key_obj.module_id)
+112      if not module or module.status != "active":
+113          raise HTTPException(
+114              status_code=status.HTTP_403_FORBIDDEN,
+115              detail="Вимірювальний модуль неактивний або перебуває на техобслуговуванні.",
+116          )
+117      return module
+В.4 Реалізація маршрутизації та ендпоінтів прийому й експорту телеметрії (app/api/v1/telemetry.py)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab2/pzpi-24-3-yudin-stanislav-lab2/app/api/v1/telemetry.py
+1    import csv
+2    import io
+3    from fastapi import APIRouter, Depends, HTTPException, Query, status
+4    from fastapi.responses import StreamingResponse
+5    from sqlalchemy import select
+6    from sqlalchemy.ext.asyncio import AsyncSession
+7    
+8    from app.api.deps import get_current_iot_module, get_current_user
+9    from app.db.session import get_db
+10   from app.models.domain import Module, TelemetryRecord, TestSession, User
+11   from app.schemas.dto import TelemetryBatchIn, TelemetryIngestResponse, TelemetryOut
+12   from app.services.telemetry_service import process_telemetry_batch
+13   
+14   router = APIRouter(tags=["Телеметрія"])
+15   
+16   
+17   @router.post("/telemetry", response_model=TelemetryIngestResponse, status_code=status.HTTP_201_CREATED)
+18   async def ingest_telemetry(
+19       batch: TelemetryBatchIn,
+20       module: Module = Depends(get_current_iot_module),
+21       db: AsyncSession = Depends(get_db),
+22   ):
+23       session_id, accepted, skipped, anomalies = await process_telemetry_batch(db, module, batch.packets)
+24       return TelemetryIngestResponse(
+25           session_id=session_id,
+26           accepted_count=accepted,
+27           duplicates_skipped=skipped,
+28           anomalies_detected=anomalies,
+29       )
+30   
+31   
+32   @router.get("/sessions/{session_id}/telemetry", response_model=list[TelemetryOut])
+33   async def get_session_telemetry(
+34       session_id: int,
+35       limit: int = Query(default=100, ge=1, le=1000),
+36       offset: int = Query(default=0, ge=0),
+37       _: User = Depends(get_current_user),
+38       db: AsyncSession = Depends(get_db),
+39   ):
+40       if not await db.get(TestSession, session_id):
+41           raise HTTPException(status_code=404, detail="Серію випробувань не знайдено.")
+42       stmt = (
+43           select(TelemetryRecord)
+44           .where(TelemetryRecord.session_id == session_id)
+45           .order_by(TelemetryRecord.recorded_at.asc())
+46           .limit(limit)
+47           .offset(offset)
+48       )
+49       return (await db.execute(stmt)).scalars().all()
+50   
+51   
+52   @router.get("/sessions/{session_id}/telemetry/export")
+53   async def export_session_telemetry(
+54       session_id: int,
+55       export_format: str = Query(default="csv", alias="format", pattern="^(csv|json)$"),
+56       _: User = Depends(get_current_user),
+57       db: AsyncSession = Depends(get_db),
+58   ):
+59       if not await db.get(TestSession, session_id):
+60           raise HTTPException(status_code=404, detail="Серію випробувань не знайдено.")
+61   
+62       stmt = (
+63           select(TelemetryRecord)
+64           .where(TelemetryRecord.session_id == session_id)
+65           .order_by(TelemetryRecord.recorded_at.asc())
+66       )
+67       records = (await db.execute(stmt)).scalars().all()
+68   
+69       if export_format == "json":
+70           return [TelemetryOut.model_validate(r) for r in records]
+71   
+72       output = io.StringIO()
+73       writer = csv.writer(output)
+74       writer.writerow(["id", "packet_id", "recorded_at", "received_at", "temperature", "humidity", "pressure_hpa", "is_valid"])
+75       for r in records:
+76           writer.writerow([r.id, r.packet_id, r.recorded_at.isoformat(), r.received_at.isoformat(), r.temperature, r.humidity, r.pressure_hpa, r.is_valid])
+77   
+78       output.seek(0)
+79       return StreamingResponse(
+80           iter([output.getvalue()]),
+81           media_type="text/csv",
+82           headers={"Content-Disposition": f"attachment; filename=session_{session_id}_telemetry.csv"},
+83       )
+В.5 Інтеграція з сервісом інтелектуальної діагностики (Google Gemini API) (app/services/llm_service.py)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab2/pzpi-24-3-yudin-stanislav-lab2/app/services/llm_service.py
+1    import asyncio
+2    import json
+3    from fastapi import HTTPException, status
+4    from google import genai
+5    from sqlalchemy import select
+6    from sqlalchemy.ext.asyncio import AsyncSession
+7    from sqlalchemy.orm import selectinload
+8    
+9    from app.core.config import settings
+10   from app.models.domain import AIDiagnosticReport, Anomaly, Module, TestSession
+11   
+12   
+13   async def generate_diagnostic_report(
+14       db: AsyncSession, session_id: int, user_id: int, anomaly_id: int | None = None
+15   ) -> AIDiagnosticReport:
+16       session = await db.get(TestSession, session_id)
+17       if not session:
+18           raise HTTPException(
+19               status_code=status.HTTP_404_NOT_FOUND,
+20               detail=f"Серію випробувань з ID={session_id} не знайдено.",
+21           )
+22   
+23       mod_stmt = (
+24           select(Module)
+25           .options(selectinload(Module.passport))
+26           .where(Module.id == session.module_id)
+27       )
+28       module = (await db.execute(mod_stmt)).scalar_one()
+29   
+30       anom_stmt = select(Anomaly).where(Anomaly.session_id == session_id)
+31       if anomaly_id is not None:
+32           anom_stmt = anom_stmt.where(Anomaly.id == anomaly_id)
+33       anomalies = (await db.execute(anom_stmt)).scalars().all()
+34   
+35       if not anomalies:
+36           raise HTTPException(
+37               status_code=status.HTTP_400_BAD_REQUEST,
+38               detail="Для формування AI-висновку потрібна хоча б одна зафіксована аномалія у сесії.",
+39           )
+40   
+41       passport_info = (
+42           {
+43               "min_temp": float(module.passport.min_temp),
+44               "max_temp": float(module.passport.max_temp),
+45               "min_humidity": float(module.passport.min_humidity),
+46               "max_humidity": float(module.passport.max_humidity),
+47               "min_pressure_hpa": float(module.passport.min_pressure_hpa),
+48               "max_pressure_hpa": float(module.passport.max_pressure_hpa),
+49               "ip_protection_class": module.passport.ip_protection_class,
+50           }
+51           if module.passport
+52           else {"note": "Технічний паспорт не заповнено"}
+53       )
+54   
+55       anomalies_list = [
+56           {
+57               "id": a.id,
+58               "parameter": a.parameter_name,
+59               "limit_type": a.limit_type,
+60               "recorded_value": float(a.recorded_value),
+61               "passport_limit": float(a.passport_limit),
+62               "severity": a.severity,
+63               "description": a.description,
+64           }
+65           for a in anomalies
+66       ]
+67   
+68       context_snapshot = {
+69           "module": {"serial_number": module.serial_number, "name": module.name},
+70           "passport": passport_info,
+71           "anomalies": anomalies_list,
+72       }
+73   
+74       prompt = (
+75           "Ти — інженер-діагност польових вимірювальних модулів. Проаналізуй технічний паспорт "
+76           "пристрою та зафіксовані кліматичні аномалії. Надай відповідь суворо у форматі JSON "
+77           "з двома ключами українською мовою: 'root_cause_analysis' (детальне пояснення фізичних "
+78           "причин збою або деградації сенсорів) та 'recommendations' (конкретні кроки з техобслуговування).\n\n"
+79           f"Контекст випробувань:\n{json.dumps(context_snapshot, ensure_ascii=False, indent=2)}"
+80       )
+81   
+82       if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY == "your_gemini_api_key_here":
+83           report = AIDiagnosticReport(
+84               session_id=session_id,
+85               anomaly_id=anomaly_id,
+86               requested_by=user_id,
+87               status="error",
+88               context_snapshot=context_snapshot,
+89               error_message="API-ключ GEMINI_API_KEY не налаштовано в середовищі сервера.",
+90               model_name=settings.GEMINI_MODEL,
+91           )
+92           db.add(report)
+93           await db.commit()
+94           await db.refresh(report)
+95           return report
+96   
+97       try:
+98           client = genai.Client(api_key=settings.GEMINI_API_KEY)
+99           response = await asyncio.wait_for(
+100              asyncio.to_thread(
+101                  client.models.generate_content,
+102                  model=settings.GEMINI_MODEL,
+103                  contents=prompt,
+104                  config={"response_mime_type": "application/json"},
+105              ),
+106              timeout=10.0,
+107          )
+108          parsed = json.loads(response.text)
+109          report = AIDiagnosticReport(
+110              session_id=session_id,
+111              anomaly_id=anomaly_id,
+112              requested_by=user_id,
+113              status="success",
+114              context_snapshot=context_snapshot,
+115              root_cause_analysis=parsed.get("root_cause_analysis", response.text),
+116              recommendations=parsed.get("recommendations", "Рекомендації не сформовано."),
+117              model_name=settings.GEMINI_MODEL,
+118          )
+119      except Exception as exc:
+120          # Graceful degradation: фіксуємо збій у БД без падіння сервера
+121          report = AIDiagnosticReport(
+122              session_id=session_id,
+123              anomaly_id=anomaly_id,
+124              requested_by=user_id,
+125              status="error",
+126              context_snapshot=context_snapshot,
+127              error_message=f"Помилка або таймаут звернення до LLM: {str(exc)}",
+128              model_name=settings.GEMINI_MODEL,
+129          )
+130  
+131      db.add(report)
+132      await db.commit()
+133      await db.refresh(report)
+134      return report
+2
+
+
