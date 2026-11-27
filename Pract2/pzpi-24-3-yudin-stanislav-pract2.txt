@@ -1,0 +1,499 @@
+﻿Харківський національний університет радіоелектроніки
+Факультет комп’ютерних наук
+Кафедра програмної інженерії
+
+
+
+
+ЗВІТ
+до практичного завдання №2
+з дисципліни «Аналіз та рефакторинг коду»
+на тему: «Рефакторинг коду мовою Go за Р. Мартіном (Extract Method, Argument Objects, Flag Arguments)»
+
+
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-3
+Юдін Станіслав Ігорович
+
+Перевірив
+ст. викладач кафедри ПІ
+Сокорчук Ігор Петрович
+
+
+
+
+
+Харків  2026
+
+1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень122.10.20260.1Повністю описано розділ 3 ОПИС ВИКОНАНОЇ РОБОТИ, 4 ВИСНОВКИ. Додано використані джерела226.10.20260.2Додано Додаток А, Додаток Б, Додаток В.      
+2 ЗАВДАННЯ
+     Ознайомитися з працею Мартін Р. «Чистий код: створення і рефакторинг за допомогою AGILE».
+     Обрати 3 фундаментальні методи рефакторингу з книги, зазначивши сторінки джерела.
+     Продемонструвати кожен метод на контрастних фрагментах коду («Поганий приклад» до рефакторингу та «Гарний приклад» після рефакторингу).
+     Надати докладне обґрунтування для кожного методу за структурою:
+     ­ Чому важливо;
+     ­ Наслідки недотримання;
+     ­ Вплив на підтримку.
+     Зробити висновки та оформити список використаних джерел.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+     Рефакторинг – це процес контрольованої зміни внутрішньої структури програмного забезпечення, що не змінює його зовнішньої поведінки, але суттєво покращує зрозумілість, знижує складність і полегшує подальшу модифікацію коду. У книзі «Чистий код» Роберт Мартін підкреслює, що написання чистого коду – це не одноразовий акт, а ітеративна діяльність: спочатку розробник реалізує працездатне рішення, а потім проводить рефакторинг, дотримуючись «Правила бойскаута» (Boy Scout Rule): «Залиш місце стоянки чистішим, ніж воно було до тебе».
+     Розглянемо 3 ключові методи рефакторингу функцій та методів, запропоновані автором.
+     3.1. Метод 1: Виділення методу (One Level of Abstraction per Function с.36) та дотримання єдиного рівня абстракції
+     Перше правило функцій за Робертом Мартіном – вони мають бути компактними. Друге правило – вони мають бути ще меншими. Функція повинна виконувати лише одну дію (Do One Thing) і робити її добре. Метод рефакторингу полягає у виявленні монолітного фрагмента коду, логічні частини якого знаходяться на різних рівнях абстракції (наприклад, високорівнева бізнес-перевірка упереміш із форматуванням тексту повідомлень або роботою з SQL/буферами), та винесенні цих частин у самостійні невеликі приватні функції з виразними іменами.
+     Приклад рефакторингу (мова Go):
+      // ПОГАНИЙ ПРИКЛАД (ДО РЕФАКТОРИНГУ)
+      // Функція змішує валідацію, бізнес-розрахунок знижки, формування сповіщення 
+      // та збереження даних (порушення принципу "Одна дія").
+      func ProcessOrder(order *Order) error {
+      	if order == nil || len(order.Items) == 0 {
+      		return errors.New("invalid order")
+      	}
+      
+      	// Низькорівневий розрахунок загальної вартості зі знижкою
+      	var total float64
+      	for _, item := range order.Items {
+      		total += item.Price * float64(item.Quantity)
+      	}
+      	if total > 1000.0 {
+      		total *= 0.9 // Знижка 10%
+      	}
+      	order.TotalAmount = total
+      
+      	// Низькорівневе формування тексту листа
+      	emailBody := "Шановний клієнте! Ваше замовлення прийнято. Сума: " + fmt.Sprintf("%.2f", total)
+      	if err := smtp.SendMail("smtp.example.com", nil, "shop@example.com", []string{order.CustomerEmail}, []byte(emailBody)); err != nil {
+      		return err
+      	}
+      
+      	return db.Save(order)
+      }
+      
+      // ГАРНИЙ ПРИКЛАД (ПІСЛЯ РЕФАКТОРИНГУ)
+      // Головна функція є висококонцептуальною: вона читається як розповідь (зверху вниз)
+      // і делегує конкретні кроки спеціалізованим підфункціям одного рівня абстракції.
+      func ProcessOrder(order *Order) error {
+      	if err := validateOrder(order); err != nil {
+      		return err
+      	}
+      
+      	order.TotalAmount = calculateTotal(order.Items)
+      
+      	if err := notifyCustomer(order); err != nil {
+      		return fmt.Errorf("notification failed: %w", err)
+      	}
+      
+      	return db.Save(order)
+      }
+      
+      func validateOrder(order *Order) error {
+      	if order == nil || len(order.Items) == 0 {
+      		return errors.New("invalid order: empty order or items")
+      	}
+      	return nil
+      }
+      
+      func calculateTotal(items []OrderItem) float64 {
+      	var total float64
+      	for _, item := range items {
+      		total += item.Price * float64(item.Quantity)
+      	}
+      	if total > 1000.0 {
+      		total *= 0.9
+      	}
+      	return total
+      }
+      
+      func notifyCustomer(order *Order) error {
+      	body := fmt.Sprintf("Шановний клієнте! Ваше замовлення прийнято. Сума: %.2f", order.TotalAmount)
+      	return mailer.Send(order.CustomerEmail, body)
+      }
+     
+     Пояснення рекомендації:
+     ­ Чому важливо: читання коду в сучасному проектуванні займає до 90% часу розробника. Коли функція виконує лише одну дію, її назва слугує повноцінною самодокументацією, а сам алгоритм сприймається як зміст книги, де кожна деталь розкривається у відповідній підфункції;
+     ­ Наслідки недотримання: виникають функції-«боги» на 100+ рядків. Будь-яка зміна формату листа або формули знижки вимагає редагування центральної функції, що підвищує ризик внесення регресійних помилок у непов'язані частини;
+     ­ Вплив на підтримку: кожну виділену підфункцію можна легко протестувати ізольованими модульними тестами (Unit Tests), а її повторне використання в інших місцях системи не вимагатиме дублювання коду.
+     3.2. Метод 2: Об’єкти як аргументи (Argument Objects с.43)
+     Згідно з Робертом Мартіном, ідеальна функція має нуль аргументів (нульовий випадок / niladic), далі йде один (monadic) і максимум два аргументи (dyadic). Функції з трьома аргументами (triadic) вимагають дуже серйозного обґрунтування, а чотири й більше аргументів (polyadic) взагалі не повинні використовуватися.
+     Коли групу параметрів постійно передають разом (наприклад, координати x, y, або набір фільтрів дати startDate, endDate, limit, offset), це сигналізує про наявність прихованої сутності (концепції), яку слід виділити в окрему структуру або клас (об'єкт параметрів).
+     Приклад рефакторингу (мова Go):
+      
+      // ПОГАНИЙ ПРИКЛАД (ДО РЕФАКТОРИНГУ)
+      // Функція приймає забагато однотипних параметрів: легко сплутати послідовність
+      // при виклику, а сигнатура є громіздкою.
+      func SearchTransactions(
+      	userID string, 
+      	startDate time.Time, 
+      	endDate time.Time, 
+      	currency string, 
+      	minAmount float64, 
+      	maxAmount float64, 
+      	page int, 
+      	pageSize int,
+      ) ([]Transaction, error) {
+      	// ... логіка вибірки з бази даних
+      	return nil, nil
+      }
+      
+      // ГАРНИЙ ПРИКЛАД (ПІСЛЯ РЕФАКТОРИНГУ)
+      // Створюємо структуру фільтра. Сигнатура методу стає лаконічною (монад/діада).
+      type DateRange struct {
+      	Start time.Time
+      	End   time.Time
+      }
+      
+      type AmountRange struct {
+      	Min float64
+      	Max float64
+      }
+      
+      type TransactionFilter struct {
+      	UserID   string
+      	Dates    DateRange
+      	Amounts  AmountRange
+      	Currency string
+      	Page     int
+      	PageSize int
+      }
+      
+      func SearchTransactions(filter TransactionFilter) ([]Transaction, error) {
+      	// ... логіка пошуку використовує згруповані поля filter
+      	return nil, nil
+      }
+     
+     Пояснення рекомендації:
+     ­ Чому важливо: передача групи змінних як одного об'єкта – це не просто скорочення кількості аргументів у сигнатурі. Це вираження нового концепту доменної області (наприклад, діапазон дат DateRange або параметри фільтрації TransactionFilter), що має власний сенс.
+     ­ Наслідки недотримання: розробники плутають порядок аргументів однакових базових типів (наприклад, передаючи endDate замість startDate, або page замість pageSize), що призводить до непомітних багів під час виконання програми, які компілятор не здатний виявити;
+     ­ Вплив на підтримку: якщо вимоги бізнесу розширюються (наприклад, треба додати статус платежу Status у пошук), сигнатура самої функції SearchTransactions не змінюється — додається лише нове поле в структуру TransactionFilter. Це зберігає зворотну сумісність усього клієнтського коду.
+
+
+     3.3. Метод 3: Відмова від аргументів-прапорців (Flag Arguments с.41)
+     Роберт Мартін категорично не рекомендує передавати логічні прапорці (bool) як аргументи функцій. Передача прапорця у функцію – це жахлива практика, оскільки вона одразу ускладнює сигнатуру методу і є гучним оголошенням того, що функція робить більше ніж одну дію: одну – коли прапорець має значення true, і зовсім іншу – коли false (пряме порушення принципу Do One Thing). Рефакторинг полягає у розщепленні такої функції на дві окремі, незалежні функції з чіткими назвами, які однозначно описують сценарій виконання без потреби передавати керуючий прапорець.
+     Приклад рефакторингу (мова Go):
+      // ПОГАНИЙ ПРИКЛАД (ДО РЕФАКТОРИНГУ)
+      // Функція приймає булевий прапорець isExpress, через що поєднує дві різні 
+      // стратегії розрахунку вартості та термінів доставки в одному тілі.
+      func CalculateShipping(order *Order, isExpress bool) (float64, int) {
+      	if isExpress {
+      		cost := order.Weight*15.0 + 100.0
+      		days := 1
+      		return cost, days
+      	}
+      	cost := order.Weight * 5.0
+      	days := 5
+      	return cost, days
+      }
+      
+      // Виклик у коді є неінформативним: без заглядання в оголошення функції 
+      // незрозуміло, що саме означає "true":
+      // cost, days := CalculateShipping(order, true)
+      
+      
+      // ГАРНИЙ ПРИКЛАД (ПІСЛЯ РЕФАКТОРИНГУ)
+      // Функцію розділено на два самостійні методи без керуючих прапорців.
+      func CalculateExpressShipping(order *Order) (float64, int) {
+      	cost := order.Weight*15.0 + 100.0
+      	days := 1
+      	return cost, days
+      }
+      
+      func CalculateStandardShipping(order *Order) (float64, int) {
+      	cost := order.Weight * 5.0
+      	days := 5
+      	return cost, days
+      }
+      
+      // Виклик стає прозорим і читається як звичайна мова:
+      // cost, days := CalculateExpressShipping(order)
+     
+     Пояснення рекомендації:
+     ­ Чому важливо: усуває приховану розгалужену логіку та робить точку виклику функції самодокументованою. Розробнику не потрібно переходити до сигнатури функції, щоб зрозуміти, за що відповідає передане значення true або false;
+     ­ Наслідки недотримання: з часом до одного прапорця додаються другий і третій (isExpress, isInternational, hasInsurance), що породжує комбінаторний вибух умовних операторів if/else усередині функції та робить її вкрай заплутаною;
+     ­ Вплив на підтримку: зміна бізнес-логіки експрес-доставки не зачіпає код стандартної доставки. Обидві функції мають простішу цикломатичну складність, їх легше читати та покривати окремими модульними тестами (Unit Tests).
+     4 ВИСНОВКИ
+     У ході виконання роботи було досліджено ключові методики рефакторингу коду з класичної праці Роберта Мартіна «Чистий код». На базі прикладів було детально проаналізовано застосування таких методів, як:
+     ­ Виділення методу (Extract Method) для досягнення компактності та єдиного рівня абстракції в тілі функцій;
+     ­ Введення об'єкта параметрів (Introduce Parameter Object) для скорочення кількості аргументів та зменшення ризику помилкового передавання аргументів;
+     ­ Відмова від аргументів-прапорців (Flag Arguments) задля дотримання принципу єдиної відповідальності функції та підвищення зрозумілості точок виклику.
+     Практичне застосування цих технік перетворює заплутаний монолітний код на зрозумілу, модульну систему, значно полегшує покриття логіки автоматизованими тестами та багаторазово скорочує час, необхідний інженерній команді для подальшого супроводу й розширення програмного продукту.
+
+
+     5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. Мартін Р. Чистий код: створення і рефакторинг за допомогою AGILE / пер. з англ. – Харків: Фабула, 2019. – 416 с. (Розділ 3: «Функції»)
+     2. Robert C.Martin Clean Code: A Handbook of Agile Software Craftsmanship: Prentice Hall, 2008. – 462 pages
+
+
+     ДОДАТОК А
+     Відеозапис
+     Відеозапис презентації результатів практичної роботи: https://youtu.be/d4aIVl3jGKA
+     Хронологічний опис відеозапису:
+     00:00 – 00:15 – Тема доповіді до практичного завдання №2.
+     00:15 – 01:08 – Загальне поняття рефакторингу, принцип ітеративності, «Правило бойскаута» та анонс трьох обраних методів.
+     01:08 – 01:54 – Метод 1: виділення методу та дотримання єдиного рівня абстракції (One Level of Abstraction per Function / Extract Method).
+     01:54 – 02:35 – Аналіз прикладів коду мовою Go для Методу 1 (до та після рефакторингу функції ProcessOrder, виділені допоміжні функції).
+     02:35 – 03:35 – Обґрунтування Методу 1: важливість, наслідки недотримання та вплив на підтримку.
+     03:35 – 04:13 – Метод 2: об’єкти як аргументи (Argument Objects), класифікація функцій за кількістю параметрів.
+     04:13 – 04:48 – Розбір прикладів коду для Методу 2 (рефакторинг сигнатури SearchTransactions за допомогою структури TransactionFilter).
+     04:48 – 05:39 – Обґрунтування Методу 2: важливість, наслідки недотримання та вплив на підтримку.
+     05:39 – 06:28 – Метод 3: відмова від аргументів-прапорців (Flag Arguments).
+     06:28 – 07:12 – Аналіз прикладів коду для Методу 3 (розщеплення CalculateShipping на окремі методи для експрес- та стандартної доставки).
+     07:12 – 08:03 – Обґрунтування Методу 3: важливість, наслідки недотримання та вплив на підтримку.
+     08:03 – 09:09 – Загальні висновки за результатами роботи та завершення доповіді.
+
+
+ДОДАТОК Б
+Слайди презентації
+
+Рисунок Б.1 – Титульний слайд
+
+
+Рисунок Б.2 – Мета роботи та поняття рефакторингу
+
+
+Рисунок Б.3 – Обрані методи рефакторингу
+
+
+Рисунок Б.4 – Метод 1: виділення методу (Extract Method)
+
+
+Рисунок Б.5 – Рефакторинг для методу 1
+
+
+Рисунок Б.6 – Метод 1: виділені допоміжні функції
+
+
+Рисунок Б.7 – обґрунтування методу 1
+
+
+Рисунок Б.8 – Метод 2: об’єкти як аргументи (Argument Objects)
+
+
+Рисунок Б.9 – рефаторинг для методу 2
+
+
+Рисунок Б.10 – Метод 2: структури параметрів
+
+
+Рисунок Б.11 – Метод 2: обґрунтування
+
+
+Рисунок Б.12 – Метод 3: відмова від аргументів-прапорців (Flag Arguments)
+
+
+Рисунок Б.13 – рефакторинг методу 3 
+
+
+Рисунок Б.14 – Метод 3: обґрунтування
+
+
+Рисунок Б.15 – Висновки 
+
+
+Рисунок Б.16 – Використані джерела
+
+
+ДОДАТОК В
+Програмний код
+Посилання на GitHub: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/tree/main
+В.1 Метод 1: Виділення методу (Extract Method)
+В.1.1 Приклад програмного коду до рефакторингу (01_extract_method/before.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/01_extract_method/before.go
+1    package extractmethod
+2    
+3    import (
+4    	"errors"
+5    	"fmt"
+6    	"net/smtp"
+7    )
+8    
+9    type OrderItem struct {
+10   	Price    float64
+11   	Quantity int
+12   }
+13   
+14   type Order struct {
+15   	Items         []OrderItem
+16   	TotalAmount   float64
+17   	CustomerEmail string
+18   	Weight        float64
+19   }
+20   
+21   type orderStorage struct{}
+22   
+23   func (orderStorage) Save(o *Order) error { return nil }
+24   
+25   var db orderStorage
+26   
+27   // ProcessOrder змішує валідацію, бізнес-розрахунок знижки, формування сповіщення
+28   // та збереження даних (порушення принципу "Одна дія").
+29   func ProcessOrder(order *Order) error {
+30   	if order == nil || len(order.Items) == 0 {
+31   		return errors.New("invalid order")
+32   	}
+33   	// Низькорівневий розрахунок загальної вартості зі знижкою
+34   	var total float64
+35   	for _, item := range order.Items {
+36   		total += item.Price * float64(item.Quantity)
+37   	}
+38   	if total > 1000.0 {
+39   		total *= 0.9 // Знижка 10%
+40   	}
+41   	order.TotalAmount = total
+42   	// Низькорівневе формування тексту листа
+43   	emailBody := "Шановний клієнте! Ваше замовлення прийнято. Сума: " + fmt.Sprintf("%.2f", total)
+44   	if err := smtp.SendMail("smtp.example.com", nil, "shop@example.com", []string{order.CustomerEmail}, []byte(emailBody)); err != nil {
+45   		return err
+46   	}
+47   	return db.Save(order)
+48   }
+В.1.2 Приклад програмного коду після рефакторингу (01_extract_method/after.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/01_extract_method/after.go
+1    package extractmethod
+2    
+3    import (
+4    	"errors"
+5    	"fmt"
+6    )
+7    
+8    type emailSender struct{}
+9    
+10   func (emailSender) Send(to, body string) error { return nil }
+11   
+12   var mailer emailSender
+13   
+14   // ProcessOrderRefactored є висококонцептуальною: вона читається як розповідь (зверху вниз)
+15   // і делегує конкретні кроки спеціалізованим підфункціям одного рівня абстракції.
+16   func ProcessOrderRefactored(order *Order) error {
+17   	if err := validateOrder(order); err != nil {
+18   		return err
+19   	}
+20   	order.TotalAmount = calculateTotal(order.Items)
+21   	if err := notifyCustomer(order); err != nil {
+22   		return fmt.Errorf("notification failed: %w", err)
+23   	}
+24   	return db.Save(order)
+25   }
+26   
+27   func validateOrder(order *Order) error {
+28   	if order == nil || len(order.Items) == 0 {
+29   		return errors.New("invalid order: empty order or items")
+30   	}
+31   	return nil
+32   }
+33   
+34   func calculateTotal(items []OrderItem) float64 {
+35   	var total float64
+36   	for _, item := range items {
+37   		total += item.Price * float64(item.Quantity)
+38   	}
+39   	if total > 1000.0 {
+40   		total *= 0.9
+41   	}
+42   	return total
+43   }
+44   
+45   func notifyCustomer(order *Order) error {
+46   	body := fmt.Sprintf("Шановний клієнте! Ваше замовлення прийнято. Сума: %.2f", order.TotalAmount)
+47   	return mailer.Send(order.CustomerEmail, body)
+48   }
+В.2 Метод 2: Об’єкти як аргументи (Argument Objects)
+В.2.1 Приклад програмного коду до рефакторингу (02_argument_objects/before.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/02_argument_objects/before.go
+1    package argumentobjects
+2    
+3    import "time"
+4    
+5    type Transaction struct {
+6    	ID     string
+7    	Amount float64
+8    }
+9    
+10   // SearchTransactions приймає забагато однотипних параметрів: легко сплутати послідовність
+11   // при виклику, а сигнатура є громіздкою.
+12   func SearchTransactions(
+13   	userID string,
+14   	startDate time.Time,
+15   	endDate time.Time,
+16   	currency string,
+17   	minAmount float64,
+18   	maxAmount float64,
+19   	page int,
+20   	pageSize int,
+21   ) ([]Transaction, error) {
+22   	// ... логіка вибірки з бази даних
+23   	return nil, nil
+24   }
+В.2.2 Приклад програмного коду після рефакторингу (02_argument_objects/after.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/02_argument_objects/after.go
+1    package argumentobjects
+2    
+3    import "time"
+4    
+5    type DateRange struct {
+6    	Start time.Time
+7    	End   time.Time
+8    }
+9    
+10   type AmountRange struct {
+11   	Min float64
+12   	Max float64
+13   }
+14   
+15   type TransactionFilter struct {
+16   	UserID   string
+17   	Dates    DateRange
+18   	Amounts  AmountRange
+19   	Currency string
+20   	Page     int
+21   	PageSize int
+22   }
+23   
+24   // SearchTransactionsByFilter приймає єдиний об'єкт параметрів.
+25   func SearchTransactionsByFilter(filter TransactionFilter) ([]Transaction, error) {
+26   	// ... логіка пошуку використовує згруповані поля filter
+27   	return nil, nil
+28   }
+В.3 Метод 3: Відмова від аргументів-прапорців (Flag Arguments)
+В.3.1 Приклад програмного коду до рефакторингу (03_flag_arguments/before.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/03_flag_arguments/before.go
+1    package flagarguments
+2    
+3    type Order struct {
+4    	Weight float64
+5    }
+6    
+7    // CalculateShipping приймає булевий прапорець isExpress, через що поєднує дві різні
+8    // стратегії розрахунку вартості та термінів доставки в одному тілі.
+9    func CalculateShipping(order *Order, isExpress bool) (float64, int) {
+10   	if isExpress {
+11   		cost := order.Weight*15.0 + 100.0
+12   		days := 1
+13   		return cost, days
+14   	}
+15   	cost := order.Weight * 5.0
+16   	days := 5
+17   	return cost, days
+18   }
+В.3.2 Приклад програмного коду після рефакторингу (03_flag_arguments/after.go)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Pract2/pzpi-24-3-yudin-stanislav-pract2/03_flag_arguments/after.go
+1    package flagarguments
+2    
+3    // CalculateExpressShipping обчислює вартість та термін експрес-доставки.
+4    func CalculateExpressShipping(order *Order) (float64, int) {
+5    	cost := order.Weight*15.0 + 100.0
+6    	days := 1
+7    	return cost, days
+8    }
+9    
+10   // CalculateStandardShipping обчислює вартість та термін стандартної доставки.
+11   func CalculateStandardShipping(order *Order) (float64, int) {
+12   	cost := order.Weight * 5.0
+13   	days := 5
+14   	return cost, days
+15   }
+23
+
+
