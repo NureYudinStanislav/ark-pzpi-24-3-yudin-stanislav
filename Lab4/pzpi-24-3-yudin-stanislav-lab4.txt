@@ -1,0 +1,693 @@
+﻿МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ
+УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра «Програмна інженерія»
+
+
+
+
+ЗВІТ
+до лабораторної роботи № 4
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Створення IоT клієнта»
+
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-3
+Юдін Станіслав Ігорович
+
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+
+
+Харків 2026
+1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень120.12. 0.1Розроблено розділи 2 ЗАВДАННЯ, 3 ОПИС ВИКОНАНОЇ РОБОТИ, 4 ВИСНОВКИ, 5 ВИКОРИСТАНІ ДЖЕРЕЛА, Додаток Б, Додаток В221.120.2Розроблено розділ Додаток А
+2 ЗАВДАННЯ
+     Спроєктувати та програмно реалізувати IoT-клієнт на базі мікроконтролера ESP32 для програмної системи обліку впливу погодних умов на переносні вимірювальні модулі. У межах роботи необхідно:
+     ­ розробити архітектуру та структуру програмного забезпечення IoT-клієнта з виокремленням модулів зчитування даних із датчиків (BME280), математичної обробки, локального буферизування, мережевої взаємодії із серверною частиною (HTTPS/REST API) та управління конфігурацією пристрою;
+     ­ побудувати UML-діаграму прецедентів (Use Case) для опису сценаріїв взаємодії користувача (оператора/дослідника) та серверної частини з IoT-клієнтом;
+     ­ спроєктувати алгоритми бізнес-логіки на стороні пристрою (первинна фільтрація та усереднення вимірів, локальний розрахунок точки роси й виявлення аномальних станів) та функції налаштування IoT-клієнта (параметри Wi-Fi, адреса сервера, API-ключ, інтервал опитування, енергозбереження, скидання до заводських налаштувань);
+     ­ побудувати UML-діаграму діяльності (Activity Diagram), що відображає основний робочий цикл IoT-клієнта, логіку повторної відправки даних із буфера та процес конфігурування пристрою;
+     ­ створити програмну реалізацію IoT-клієнта з інтеграцією до існуючого FastAPI-бекенду через ендпоінт прийому телеметрії (POST /api/v1/telemetry) із використанням заголовка X-API-Key;
+     ­ провести тестування розробленого IoT-клієнта, перевіривши коректність обміну пакетами з сервером, обробку втрати зв’язку, роботу функцій налаштування та завантажити код до гілки main GitHub-репозиторію проєкту.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+     3.1 Архітектура програмного забезпечення та алгоритми IoT-клієнта
+     Програмне забезпечення IoT-клієнта на базі мікроконтролера ESP32 розроблено в середовищі PlatformIO [1] (фреймворк Arduino, мова C++) [2] із використанням симулятора Wokwi for VS Code [3]. Для зручності тестування без фізичного датчика BME280 в електричній схемі Wokwi використано датчик температури й вологості DHT22 (GPIO 15), потенціометр (GPIO 34) для імітації зміни атмосферного тиску в діапазоні 940–1060 гПа та світлодіод LED (GPIO 2) для локальної індикації аномальних станів.
+     Структуру клієнта побудовано за модульним принципом із чітким розділенням відповідальності між компонентами (iot/include/ та iot/src/):
+     ­ SensorManager (SensorManager.h/.cpp) – абстрагує опитування сенсорів (DHT22 та АЦП потенціометра), перевіряє коректність отриманих показників (DHTesp::ERROR_NONE, відсутність NaN) [5] та формує структуру RawSensorData (температура, вологість, тиск). Така абстракція дає змогу без змін у бізнес-логіці перейти на реальний датчик BME280 по шині I2C.
+     ­ DataProcessor (DataProcessor.h/.cpp) – реалізує прикладну бізнес-логіку на стороні пристрою: первинну фільтрацію даних, обчислення температури точки роси, перевірку локальних порогів ризику та формування телеметричного пакета TelemetryPacket.
+     ­ BufferStorage (BufferStorage.h/.cpp) – реалізує кільцевий буфер у RAM місткістю MAX_BUFFER_SIZE = 32 пакети. У разі втрати Wi-Fi або недоступності сервера невідправлені вимірювання зберігаються в буфері для подальшої пакетної доставки (при переповненні перезаписується найстаріший запис).
+     ­ ApiClient (ApiClient.h/.cpp) – керує підключенням до Wi-Fi, синхронізацією часу через протокол NTP (pool.ntp.org) для формування часових міток у форматі ISO-8601 (UTC) та відправкою JSON-пакетів (ArduinoJson) [4] на REST API серверної частини (POST /api/v1/telemetry) із заголовком X-API-Key.
+     ­ ConfigManager (ConfigManager.h/.cpp) – забезпечує енергонезалежне збереження налаштувань пристрою в пам’яті NVS (Preferences) [2] і приймає команди конфігурування через інтерфейс Serial Monitor.
+     ­ config.h – централізоване сховище апаратних пінів, параметрів за замовчуванням та порогів кліматичного контролю.
+     Алгоритми математичної обробки даних на пристрої (DataProcessor):
+     1. Фільтрація шумів методом ковзного середнього: для згладжування короткочасних флуктуацій вимірювань температури (T), вологості (RH) та атмосферного тиску (P) використовується ковзне вікно розміром N = 3:
+x ̅=1/k ∑_(i=1)^k▒x_i ,      k≤3
+     Отримані середні значення округлюються до двох знаків після коми перед формуванням пакета.
+     2. Розрахунок точки роси та виявлення ризику конденсації: для узгодженості з серверною бізнес-логікою на стороні ESP32 обчислюється температура точки роси Td за формулою Магнуса–Тетенса [9]:
+T_d=(b*α(T,RH))/(a-α(T,RH)),    α(T,RH)=(a*T)/(b+T)+ln⁡(RH/100)
+де a = 17,27, b = 237,7. Якщо відносна вологість становить не менше 85% та різниця T - Td ≤ 2,0°C, або температура виходить за межі [-10; 40] °C, встановлюється прапорець localAlert = true та активується червоний світлодіод на GPIO 2.
+     3. Формування унікального ідентифікатора пакета: для сумісності із серверною дедуплікацією кожному виміру присвоюється packet_id у форматі <deviceId>-<sequenceNum>-<millis>  та часова мітка recorded_at в UTC.
+     3.2 Функції налаштування IoT-клієнта та мережева взаємодія
+     Для гнучкого адміністрування мікроконтролера без перепрошивання реалізовано збереження конфігурації у просторі імен iot_cfg енергонезалежної пам’яті NVS (Preferences). Усі параметри автоматично завантажуються під час старту пристрою (setup()) і можуть бути змінені в реальному часі через команди Serial Monitor (швидкість 115200 бод).
+Таблиця 3.1 – Перелік команд налаштування IoT-клієнта через Serial Monitor
+КомандаПараметриПризначення та ефектSHOW–Виведення поточної конфігурації пристрою (Device ID, SSID, URL, префікс API-ключа, інтервал, режим енергозбереження)SET_WIFI<ssid>Зміна назви Wi-Fi мережі та збереження у NVSSET_PASS<pass>Зміна пароля Wi-Fi мережі та збереження у NVSSET_URL<url>Задання адреси серверного ендпоінта прийому телеметріїSET_KEY<key>Встановлення X-API-Key для автентифікації модуля на бекендіSET_INT<ms>Зміна інтервалу опитування датчиків (мінімум 2000 мс)LOWPWR<0|1>Увімкнення (1) або вимкнення (0) режиму енергозбереження Deep Sleep (перехід у сон можливий лише за умови порожнього буфера в RAM)RESET–Очищення NVS (_prefs.clear()) та відновлення заводських налаштувань за замовчуваннямREBOOT–Програмне перезавантаження мікроконтролера (ESP.restart())
+
+     Формат мережевого обміну із серверною частиною
+     Обмін даними з розробленим у попередніх роботах FastAPI-бекендом [6] здійснюється методом HTTP POST на ендпоінт /api/v1/telemetry із заголовками Content-Type: application/json та X-API-Key. Серіалізація виконується бібліотекою ArduinoJson v7 [4].
+     Приклад JSON-тіла запиту, що формується модулем ApiClient::sendBatch:
+	{
+  "packets": [
+    {
+      "packet_id": "ESP32-TEST-D557B2-1-10420",
+      "recorded_at": "2026-12-20T16:16:50Z",
+      "temperature": 24.0,
+      "humidity": 60.0,
+      "pressure_hpa": 1000.07
+    }
+  ]
+}
+
+     При успішній відповіді сервера (HTTP 200 / 201) буфер BufferStorage очищається. У разі помилки зв’язку, таймауту або коду відповіді, відмінного від 2xx, пакети залишаються в буфері й повторно надсилаються пачкою у наступному циклі.
+3.3 Фрагменти програмного коду
+     Первинна обробка даних і розрахунок точки роси (iot/src/DataProcessor.cpp)
+     Фрагмент демонструє обчислення точки роси за формулою Магнуса–Тетенса, згладжування показників ковзним середнім та локальну перевірку ризику конденсації.
+      float DataProcessor::calculateDewPoint(float tempC, float humidityPct) const {
+          if (humidityPct <= 0.0f) {
+              return tempC - 50.0f;
+          }
+          constexpr float a = 17.27f;
+          constexpr float b = 237.7f;
+          float alpha = ((a * tempC) / (b + tempC)) + std::log(humidityPct / 100.0f);
+          return (b * alpha) / (a - alpha);
+      }
+      
+      TelemetryPacket DataProcessor::process(
+          const RawSensorData& raw,
+          const String& deviceId,
+          const String& isoTimestamp,
+          unsigned long sequenceNum
+      ) {
+          _tempHistory[_index] = raw.temperature;
+          _humHistory[_index] = raw.humidity;
+          _pressHistory[_index] = raw.pressureHpa;
+      
+          _index = (_index + 1) % MOVING_AVG_WINDOW;
+          if (_count < MOVING_AVG_WINDOW) _count++;
+      
+          float avgTemp = roundf(computeAverage(_tempHistory, _count) * 100.0f) / 100.0f;
+          float avgHum = roundf(computeAverage(_humHistory, _count) * 100.0f) / 100.0f;
+          float avgPress = roundf(computeAverage(_pressHistory, _count) * 100.0f) / 100.0f;
+          float dewPoint = roundf(calculateDewPoint(avgTemp, avgHum) * 100.0f) / 100.0f;
+      
+          bool condensationRisk = (avgHum >= HIGH_HUMIDITY_LIMIT) &&
+                                  ((avgTemp - dewPoint) <= DEW_POINT_DELTA_LIMIT);
+          bool tempOutOfRange = (avgTemp > MAX_TEMP_ALERT) || (avgTemp < MIN_TEMP_ALERT);
+      
+          TelemetryPacket pkt;
+          pkt.packetId = deviceId + "-" + String(sequenceNum) + "-" + String(millis());
+          pkt.recordedAt = isoTimestamp;
+          pkt.temperature = avgTemp;
+          pkt.humidity = avgHum;
+          pkt.pressureHpa = avgPress;
+          pkt.dewPoint = dewPoint;
+          pkt.localAlert = condensationRisk || tempOutOfRange;
+          return pkt;
+      }
+     
+     Пакетна відправка телеметрії на сервер (iot/src/ApiClient.cpp)
+     Фрагмент реалізує серіалізацію накопиченого буфера в JSON та виконання захищеного запиту HTTP POST із заголовком X-API-Key.
+      bool ApiClient::sendBatch(
+          const String& serverUrl,
+          const String& apiKey,
+          const TelemetryPacket* packets,
+          size_t count,
+          int& outHttpCode
+      ) {
+          outHttpCode = -1;
+          if (!isConnected() || count == 0) return false;
+      
+          JsonDocument doc;
+          JsonArray arr = doc["packets"].to<JsonArray>();
+      
+          for (size_t i = 0; i < count; ++i) {
+              JsonObject obj = arr.add<JsonObject>();
+              obj["packet_id"] = packets[i].packetId;
+              obj["recorded_at"] = packets[i].recordedAt;
+              obj["temperature"] = packets[i].temperature;
+              obj["humidity"] = packets[i].humidity;
+              obj["pressure_hpa"] = packets[i].pressureHpa;
+          }
+      
+          String payload;
+          serializeJson(doc, payload);
+      
+          HTTPClient http;
+          http.begin(serverUrl);
+          http.setTimeout(10000);
+          http.addHeader("Content-Type", "application/json");
+          http.addHeader("X-API-Key", apiKey);
+      
+          outHttpCode = http.POST(payload);
+          http.end();
+      
+          return (outHttpCode >= 200 && outHttpCode < 300);
+      }
+     
+     3.4 Графічні ілюстрації
+     Для формалізації функціональних сценаріїв IoT-клієнта та алгоритму його роботи розроблено дві UML-діаграми в нотації PlantUML [8].
+     Поведінкову модель взаємодії оператора, сенсорів, NTP-сервера та FastAPI-бекенду з IoT-клієнтом наведено на рисунку 3.1.
+
+Рисунок 3.1 – UML-діаграма прецедентів IoT-клієнта (Use Case Diagram)
+     Як видно з діаграми прецедентів (рисунок 3.1), оператор/дослідник керує параметрами мережі, підключення до сервера, інтервалом опитування, режимом енергозбереження, а також виконує скидання й перезавантаження пристрою; усі операції зміни параметрів включають збереження у NVS. Автоматичний цикл роботи охоплює завантаження конфігурації при старті, підключення до Wi-Fi, опитування датчиків, первинну обробку з синхронізацією часу через NTP, буферизацію в RAM та передачу телеметрії на серверну частину. Окремо виділено розширення (<<extend>>) для LED-індикації аномалії, повторної відправки при збоях мережі та переходу в режим сну Deep Sleep.
+     Послідовність дій основного робочого циклу мікроконтролера відображено на UML-діаграмі діяльності (рисунок 3.2 с.10).
+
+Рисунок 3.2 – UML-діаграма діяльності IoT-клієнта (Activity Diagram)
+     Діаграма діяльності (рисунок 3.2) деталізує життєвий цикл IoT-клієнта: етап ініціалізації (setup()), опитування команд Serial Monitor та сенсорів у циклі loop(), блок первинної обробки (ковзне середнє, формула Магнуса–Тетенса, перевірка порогів, LED-індикація), механізм надійної доставки через кільцевий буфер і умову безпечного переходу в Deep Sleep (лише за порожнього буфера, щоб запобігти втраті даних у RAM).
+     3.5 Тестування та перевірка роботи IoT-клієнта
+     Перевірку коректності роботи розробленого IoT-клієнта виконано у зв’язці Wokwi Simulator (VS Code) [3] + FastAPI Backend (Docker) + PostgreSQL [6, 7] за такими сценаріями:
+     1. Компіляція та запуск у симуляторі: проєкт успішно зібрано засобами PlatformIO (pio run), у ході розробки усунуто конфлікт імен із системною бібліотекою NetworkClient фреймворку framework-arduinoespressif32 v4.0 шляхом перейменування власного модуля на ApiClient.
+     2. Підключення до мережі та NTP-синхронізація: у симуляторі Wokwi плата ESP32 отримала IP-адресу в мережі Wokwi-GUEST, успішно синхронізувала час UTC через pool.ntp.org та розпочала опитування датчика DHT22 і потенціометра з інтервалом 10000 мс.
+     3. Налаштування параметрів і збереження в NVS: перевірено роботу команди SET_KEY <key> через Serial Monitor — клієнт вивів підтвердження [CFG] Конфігурацію збережено в NVS., а після перезавантаження (REBOOT) автоматично відновив збережений ключ замість значення за замовчуванням.
+     4. Інтеграція з FastAPI та буферизація: при некоректному ключі сервер коректно відхиляв пакети (HTTP 401) і клієнт накопичував їх у кільцевому буфері; після встановлення валідного X-API-Key активної серії випробувань усі накопичені пакети успішно доставлялися на POST /api/v1/telemetry із кодом 200/201 та очищенням буфера.
+     5. Перевірка локальної індикації аномалій: при підвищенні вологості на DHT22 вище 85% (або температури вище 40°C) у логах фіксувався стан Alert=YES і вмикався світлодіод на GPIO 2, а зміна положення потенціометра пропорційно змінювала показник тиску в діапазоні 940–1060 гПа.
+
+Рисунок 3.3 – Робота IoT-клієнта в симуляторі Wokwi та журнал обміну даними із сервером
+
+     Як видно з наведених результатів тестування (рисунок 3.3), розроблений IoT-клієнт на базі ESP32 у середовищі симулятора Wokwi коректно виконує повний робочий цикл: зчитування показників із датчиків середовища, первинну математичну обробку (фільтрацію ковзним середнім та обчислення точки роси за формулою Магнуса–Тетенса), локальну індикацію аномальних станів і надійну передачу телеметричних пакетів на серверну частину через REST API (POST /api/v1/telemetry). Підтверджено коректну роботу механізмів буферизації при втраті зв’язку або помилках автентифікації, пакетної повторної відправки без дублювання даних, а також збереження налаштувань пристрою в енергонезалежній пам’яті NVS після перезавантаження. Отримані результати свідчать про повну сумісність IoT-клієнта із серверною частиною системи та його готовність до інтеграції з фізичним модулем на базі ESP32 і BME280.
+     4 ВИСНОВКИ
+	Спроєктовано та програмно реалізовано IoT-клієнт на базі мікроконтролера ESP32 для програмної системи обліку впливу погодних умов на переносні вимірювальні модулі. У ході виконання лабораторної роботи закріплено практичні навички побудови модульної архітектури вбудованого програмного забезпечення (SensorManager, DataProcessor, BufferStorage, ApiClient, ConfigManager) у середовищі PlatformIO (C++/Arduino), моделювання сценаріїв взаємодії та робочого циклу пристрою за допомогою UML-діаграм прецедентів і діяльності, а також реалізації прикладної бізнес-логіки безпосередньо на стороні клієнта (фільтрації показників методом ковзного середнього, розрахунку температури точки роси за формулою Магнуса–Тетенса, локальної детекції кліматичних аномалій зі світлодіодною індикацією). Розроблено механізми відмовостійкої пакетної передачі телеметрії через кільцевий буфер у RAM, синхронізації часу UTC через протокол NTP та гнучкого конфігурування параметрів мережі, ключа доступу, інтервалу опитування й режиму енергозбереження (Deep Sleep) зі збереженням налаштувань в енергонезалежній пам’яті NVS (Preferences) через інтерфейс Serial Monitor. Коректність обміну даними із серверною частиною FastAPI (POST /api/v1/telemetry із заголовком X-API-Key), буферизації при помилках зв’язку, відновлення конфігурації після перезавантаження та реагування на вихід метеопараметрів за порогові межі успішно верифіковано в симуляторі Wokwi (DHT22 і потенціометр як програмна емуляція BME280), що підтверджує готовність IoT-клієнта до подальшого розгортання на фізичному обладнанні.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. PlatformIO Docs : офіційна документація. URL: https://docs.piolabs.com/ (дата звернення: 20.12.2026).
+     2. Arduino ESP32 Documentation – ESP32 Arduino Core : офіційна документація. URL: https://docs.espressif.com/projects/arduino-esp32/ (дата звернення: 20.12.2026).
+     3. Wokwi Docs – Electronics Simulator : офіційна документація. URL: https://docs.wokwi.com/ (дата звернення: 20.12.2026).
+     4. ArduinoJson 7 – A JSON library for embedded C++ : офіційна документація. URL: https://arduinojson.org/v7/ (дата звернення: 20.12.2026).
+     5. DHTesp – Optimized DHT library for ESP32/ESP8266 using Arduino framework : репозиторій GitHub. URL: https://github.com/beegee-tokyo/DHTesp (дата звернення: 20.12.2026).
+     6. FastAPI framework, high performance, easy to learn, fast to code, ready for production : офіційна документація. URL: https://fastapi.tiangolo.com/ (дата звернення: 20.12.2026).
+     7. Docker Documentation – Overview of Docker Compose : офіційна документація. URL: https://docs.docker.com/compose/ (дата звернення: 20.12.2026).
+     8. PlantUML – Open-source tool to draw UML diagrams : офіційний вебсайт. URL: https://plantuml.com/ (дата звернення: 20.12.2026).
+     9. Lawrence M. G. The Relationship between Relative Humidity and the Dewpoint Temperature in Moist Air: A Simple Conversion and Applications // Bulletin of the American Meteorological Society. 2005. Vol. 86, No. 2. P. 225–234. URL: https://doi.org/10.1175/BAMS-86-2-225 (дата звернення: 20.12.2026).
+     10. ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Загальні положення та правила складання. Київ : ДП «УкрНДНЦ», 2015. 17 с.
+
+
+ДОДАТОК А
+Відеозапис
+Відеозапис презентації результатів лабораторної роботи: https://youtu.be/UIXO7pSU-Po
+Хронологічний опис відеозапису:
+00:00 – Вступ, тема, мета роботи, технологічний стек та огляд схеми у Wokwi
+01:26 – Огляд UML-діаграм (прецедентів і діяльності)
+03:02 – Огляд модульної структури проєкту та програмного коду у VS Code (DataProcessor.cpp, BufferStorage.cpp, ApiClient.cpp, ConfigManager.cpp)
+05:24 – Запуск симуляції у Wokwi, підключення до Wi-Fi та синхронізація часу через NTP
+06:10 – Демонстрація роботи з буфером при коді 401, зміна API-ключа (SET_KEY), перевірка параметрів (SHOW) та збереження в NVS після REBOOT
+07:37 – Перевірка обміну даними із сервером (HTTP 201), очищення буфера та зміна показників потенціометра (тиску)
+10:27 – Перевірка збереженої телеметрії та аномалій у базі даних PostgreSQL через DBeaver
+11:24 – Підсумки виконання лабораторної роботи
+
+
+ДОДАТОК Б
+Графічні матеріали
+
+Рисунок Б.1 – UML-діаграма прецедентів IoT-клієнта (Use Case Diagram)
+
+
+Рисунок Б.2 – UML-діаграма діяльності IoT-клієнта (Activity Diagram)
+
+
+
+Рисунок Б.3 – Робота IoT-клієнта в симуляторі Wokwi та журнал обміну даними
+
+
+ДОДАТОК В
+Програмний код
+Директорія з програмним кодом: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/tree/main/Lab4
+В.1 Модуль первинної обробки даних і розрахунку точки роси (iot/src/DataProcessor.cpp)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab4/pzpi-24-3-yudin-stanislav-lab4/src/DataProcessor.cpp
+1    #include "DataProcessor.h"
+2    #include <cmath>
+3    
+4    DataProcessor::DataProcessor() : _count(0), _index(0) {
+5        resetFilter();
+6    }
+7    
+8    void DataProcessor::resetFilter() {
+9        _count = 0;
+10       _index = 0;
+11       for (size_t i = 0; i < MOVING_AVG_WINDOW; ++i) {
+12           _tempHistory[i] = 0.0f;
+13           _humHistory[i] = 0.0f;
+14           _pressHistory[i] = 0.0f;
+15       }
+16   }
+17   
+18   float DataProcessor::computeAverage(const float* arr, size_t count) const {
+19       if (count == 0) return 0.0f;
+20       float sum = 0.0f;
+21       for (size_t i = 0; i < count; ++i) {
+22           sum += arr[i];
+23       }
+24       return sum / static_cast<float>(count);
+25   }
+26   
+27   float DataProcessor::calculateDewPoint(float tempC, float humidityPct) const {
+28       // Формула Магнуса-Тетенса
+29       if (humidityPct <= 0.0f) {
+30           return tempC - 50.0f;
+31       }
+32       constexpr float a = 17.27f;
+33       constexpr float b = 237.7f;
+34       float alpha = ((a * tempC) / (b + tempC)) + std::log(humidityPct / 100.0f);
+35       return (b * alpha) / (a - alpha);
+36   }
+37   
+38   TelemetryPacket DataProcessor::process(
+39       const RawSensorData& raw,
+40       const String& deviceId,
+41       const String& isoTimestamp,
+42       unsigned long sequenceNum
+43   ) {
+44       // Ковзне середнє для згладжування шумів датчика
+45       _tempHistory[_index] = raw.temperature;
+46       _humHistory[_index] = raw.humidity;
+47       _pressHistory[_index] = raw.pressureHpa;
+48   
+49       _index = (_index + 1) % MOVING_AVG_WINDOW;
+50       if (_count < MOVING_AVG_WINDOW) {
+51           _count++;
+52       }
+53   
+54       float avgTemp = roundf(computeAverage(_tempHistory, _count) * 100.0f) / 100.0f;
+55       float avgHum = roundf(computeAverage(_humHistory, _count) * 100.0f) / 100.0f;
+56       float avgPress = roundf(computeAverage(_pressHistory, _count) * 100.0f) / 100.0f;
+57       float dewPoint = roundf(calculateDewPoint(avgTemp, avgHum) * 100.0f) / 100.0f;
+58   
+59       bool condensationRisk = (avgHum >= HIGH_HUMIDITY_LIMIT) &&
+60                               ((avgTemp - dewPoint) <= DEW_POINT_DELTA_LIMIT);
+61       bool tempOutOfRange = (avgTemp > MAX_TEMP_ALERT) || (avgTemp < MIN_TEMP_ALERT);
+62   
+63       TelemetryPacket pkt;
+64       pkt.packetId = deviceId + "-" + String(sequenceNum) + "-" + String(millis());
+65       pkt.recordedAt = isoTimestamp;
+66       pkt.temperature = avgTemp;
+67       pkt.humidity = avgHum;
+68       pkt.pressureHpa = avgPress;
+69       pkt.dewPoint = dewPoint;
+70       pkt.localAlert = condensationRisk || tempOutOfRange;
+71   
+72       return pkt;
+73   }
+В.2 Кільцевий буфер телеметрії (iot/src/BufferStorage.cpp)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab4/pzpi-24-3-yudin-stanislav-lab4/src/BufferStorage.cpp
+1    #include "BufferStorage.h"
+2    
+3    BufferStorage::BufferStorage() : _head(0), _tail(0), _count(0) {}
+4    
+5    bool BufferStorage::push(const TelemetryPacket& packet) {
+6        bool overwroteOldest = false;
+7        if (_count == MAX_BUFFER_SIZE) {
+8            // Кільцевий буфер: перезаписуємо найстаріший пакет
+9            _tail = (_tail + 1) % MAX_BUFFER_SIZE;
+10           _count--;
+11           overwroteOldest = true;
+12       }
+13   
+14       _buffer[_head] = packet;
+15       _head = (_head + 1) % MAX_BUFFER_SIZE;
+16       _count++;
+17       return !overwroteOldest;
+18   }
+19   
+20   bool BufferStorage::isEmpty() const {
+21       return _count == 0;
+22   }
+23   
+24   size_t BufferStorage::size() const {
+25       return _count;
+26   }
+27   
+28   void BufferStorage::clear() {
+29       _head = 0;
+30       _tail = 0;
+31       _count = 0;
+32   }
+33   
+34   size_t BufferStorage::copyAll(TelemetryPacket* dest, size_t maxItems) const {
+35       size_t toCopy = (_count < maxItems) ? _count : maxItems;
+36       size_t idx = _tail;
+37       for (size_t i = 0; i < toCopy; ++i) {
+38           dest[i] = _buffer[idx];
+39           idx = (idx + 1) % MAX_BUFFER_SIZE;
+40       }
+41       return toCopy;
+42   }
+В.3 Модуль мережевої взаємодії та HTTP-клієнт (iot/src/ApiClient.cpp)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab4/pzpi-24-3-yudin-stanislav-lab4/src/ApiClient.cpp
+1    #include "ApiClient.h"
+2    #include "config.h"
+3    #include <ArduinoJson.h>
+4    #include <HTTPClient.h>
+5    #include <WiFi.h>
+6    #include <time.h>
+7    
+8    bool ApiClient::connectWiFi(const String& ssid, const String& password, unsigned long timeoutMs) {
+9        if (WiFi.status() == WL_CONNECTED) {
+10           return true;
+11       }
+12   
+13       WiFi.mode(WIFI_STA);
+14       WiFi.begin(ssid.c_str(), password.c_str());
+15   
+16       Serial.print("[WiFi] Підключення до ");
+17       Serial.print(ssid);
+18   
+19       unsigned long start = millis();
+20       while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs) {
+21           delay(500);
+22           Serial.print(".");
+23       }
+24       Serial.println();
+25   
+26       if (WiFi.status() == WL_CONNECTED) {
+27           Serial.print("[WiFi] Підключено! IP: ");
+28           Serial.println(WiFi.localIP());
+29           return true;
+30       }
+31   
+32       Serial.println("[WiFi] Не вдалося підключитися.");
+33       return false;
+34   }
+35   
+36   bool ApiClient::isConnected() const {
+37       return WiFi.status() == WL_CONNECTED;
+38   }
+39   
+40   void ApiClient::syncTime() {
+41       configTime(0, 0, NTP_SERVER);
+42       Serial.print("[NTP] Синхронізація часу");
+43       struct tm timeinfo;
+44       int attempts = 0;
+45       while (!getLocalTime(&timeinfo, 1000) && attempts < 10) {
+46           Serial.print(".");
+47           attempts++;
+48       }
+49       Serial.println();
+50       if (attempts < 10) {
+51           Serial.println("[NTP] Час синхронізовано: " + getIsoTimestamp());
+52       } else {
+53           Serial.println("[NTP] Таймаут синхронізації, використано резервний час.");
+54       }
+55   }
+56   
+57   String ApiClient::getIsoTimestamp() const {
+58       struct tm timeinfo;
+59       if (getLocalTime(&timeinfo, 50)) {
+60           char buf[25];
+61           strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
+62           return String(buf);
+63       }
+64       return "2026-12-20T12:00:00Z";
+65   }
+66   
+67   bool ApiClient::sendBatch(
+68       const String& serverUrl,
+69       const String& apiKey,
+70       const TelemetryPacket* packets,
+71       size_t count,
+72       int& outHttpCode
+73   ) {
+74       outHttpCode = -1;
+75       if (!isConnected() || count == 0) {
+76           return false;
+77       }
+78   
+79       JsonDocument doc;
+80       JsonArray arr = doc["packets"].to<JsonArray>();
+81   
+82       for (size_t i = 0; i < count; ++i) {
+83           JsonObject obj = arr.add<JsonObject>();
+84           obj["packet_id"] = packets[i].packetId;
+85           obj["recorded_at"] = packets[i].recordedAt;
+86           obj["temperature"] = packets[i].temperature;
+87           obj["humidity"] = packets[i].humidity;
+88           obj["pressure_hpa"] = packets[i].pressureHpa;
+89       }
+90   
+91       String payload;
+92       serializeJson(doc, payload);
+93   
+94       HTTPClient http;
+95       http.begin(serverUrl);
+96       http.setTimeout(10000);
+97       http.addHeader("Content-Type", "application/json");
+98       http.addHeader("X-API-Key", apiKey);
+99   
+100      outHttpCode = http.POST(payload);
+101      String responseBody = http.getString();
+102      http.end();
+103  
+104      Serial.printf("[HTTP] POST %s -> код %d\r\n", serverUrl.c_str(), outHttpCode);
+105      if (outHttpCode >= 200 && outHttpCode < 300) {
+106          return true;
+107      }
+108  
+109      if (responseBody.length() > 0) {
+110          Serial.println("[HTTP] Відповідь сервера: " + responseBody);
+111      }
+112      return false;
+113  }
+В.4 Модуль конфігурування та збереження параметрів у NVS (iot/src/ConfigManager.cpp)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab4/pzpi-24-3-yudin-stanislav-lab4/src/ConfigManager.cpp
+1    #include "ConfigManager.h"
+2    #include "config.h"
+3    
+4    void ConfigManager::begin() {
+5        _prefs.begin(_namespace, false);
+6    }
+7    
+8    DeviceConfig ConfigManager::load() {
+9        DeviceConfig cfg;
+10       cfg.wifiSsid = _prefs.getString("ssid", DEFAULT_WIFI_SSID);
+11       cfg.wifiPass = _prefs.getString("pass", DEFAULT_WIFI_PASS);
+12       cfg.serverUrl = _prefs.getString("url", DEFAULT_SERVER_URL);
+13       cfg.apiKey = _prefs.getString("apikey", DEFAULT_API_KEY);
+14       cfg.deviceId = _prefs.getString("devid", DEFAULT_DEVICE_ID);
+15       cfg.intervalMs = _prefs.getULong("interval", DEFAULT_INTERVAL_MS);
+16       cfg.lowPowerMode = _prefs.getBool("lowpwr", DEFAULT_LOW_POWER_MODE);
+17       return cfg;
+18   }
+19   
+20   void ConfigManager::save(const DeviceConfig& cfg) {
+21       _prefs.putString("ssid", cfg.wifiSsid);
+22       _prefs.putString("pass", cfg.wifiPass);
+23       _prefs.putString("url", cfg.serverUrl);
+24       _prefs.putString("apikey", cfg.apiKey);
+25       _prefs.putString("devid", cfg.deviceId);
+26       _prefs.putULong("interval", cfg.intervalMs);
+27       _prefs.putBool("lowpwr", cfg.lowPowerMode);
+28       Serial.println("[CFG] Конфігурацію збережено в NVS.");
+29   }
+30   
+31   void ConfigManager::resetDefaults() {
+32       _prefs.clear();
+33       Serial.println("[CFG] Параметри скинуто до заводських значень.");
+34   }
+35   
+36   void ConfigManager::printConfig(const DeviceConfig& cfg) const {
+37       Serial.println("Поточна конфігурація IoT-клієнта");
+38       Serial.println("Device ID   : " + cfg.deviceId);
+39       Serial.println("Wi-Fi SSID  : " + cfg.wifiSsid);
+40       Serial.println("Server URL  : " + cfg.serverUrl);
+41       Serial.println("API Key     : " + (cfg.apiKey.length() > 8 ? cfg.apiKey.substring(0, 8) + "..." : cfg.apiKey));
+42       Serial.printf("Interval    : %lu ms\r\n", cfg.intervalMs);
+43       Serial.printf("Low Power   : %s\r\n", cfg.lowPowerMode ? "ON" : "OFF");
+44       Serial.println("Команди: SHOW | SET_URL <url> | SET_KEY <key> | SET_WIFI <ssid> | SET_PASS <pass> | SET_INT <ms> | LOWPWR <0|1> | RESET | REBOOT");
+47   }
+48   
+49   bool ConfigManager::handleSerialCommand(DeviceConfig& cfg, bool& triggerReboot) {
+50       if (!Serial.available()) {
+51           return false;
+52       }
+53   
+54       String line = Serial.readStringUntil('\n');
+55       line.trim();
+56       if (line.isEmpty()) {
+57           return false;
+58       }
+59   
+60       triggerReboot = false;
+61   
+62       if (line.equalsIgnoreCase("SHOW")) {
+63           printConfig(cfg);
+64           return true;
+65       }
+66       if (line.startsWith("SET_URL ")) {
+67           cfg.serverUrl = line.substring(8);
+68           cfg.serverUrl.trim();
+69           save(cfg);
+70           return true;
+71       }
+72       if (line.startsWith("SET_KEY ")) {
+73           cfg.apiKey = line.substring(8);
+74           cfg.apiKey.trim();
+75           save(cfg);
+76           return true;
+77       }
+78       if (line.startsWith("SET_WIFI ")) {
+79           cfg.wifiSsid = line.substring(9);
+80           cfg.wifiSsid.trim();
+81           save(cfg);
+82           return true;
+83       }
+84       if (line.startsWith("SET_PASS ")) {
+85           cfg.wifiPass = line.substring(9);
+86           cfg.wifiPass.trim();
+87           save(cfg);
+88           return true;
+89       }
+90       if (line.startsWith("SET_INT ")) {
+91           unsigned long val = strtoul(line.substring(8).c_str(), nullptr, 10);
+92           if (val >= 2000) {
+93               cfg.intervalMs = val;
+94               save(cfg);
+95           } else {
+96               Serial.println("[CFG] Мінімальний інтервал — 2000 мс.");
+97           }
+98           return true;
+99       }
+100      if (line.startsWith("LOWPWR ")) {
+101          cfg.lowPowerMode = (line.substring(7).toInt() == 1);
+102          save(cfg);
+103          return true;
+104      }
+105      if (line.equalsIgnoreCase("RESET")) {
+106          resetDefaults();
+107          cfg = load();
+108          printConfig(cfg);
+109          return true;
+110      }
+111      if (line.equalsIgnoreCase("REBOOT")) {
+112          Serial.println("[SYS] Перезавантаження ESP32...");
+113          triggerReboot = true;
+114          return true;
+115      }
+116  
+117      Serial.println("[CFG] Невідома команда. Введіть SHOW для довідки.");
+118      return true;
+119  }
+В.5 Головний модуль IoT-клієнта (iot/src/main.cpp)
+GitHub репозиторій: https://github.com/NureYudinStanislav/ark-pzpi-24-3-yudin-stanislav/blob/main/Lab4/pzpi-24-3-yudin-stanislav-lab4/src/main.cpp
+1    #include <Arduino.h>
+2    #include "BufferStorage.h"
+3    #include "ConfigManager.h"
+4    #include "DataProcessor.h"
+5    #include "ApiClient.h"
+6    #include "SensorManager.h"
+7    #include "config.h"
+8    
+9    SensorManager sensors(PIN_DHT, PIN_PRESSURE_POT);
+10   DataProcessor processor;
+11   BufferStorage buffer;
+12   ApiClient network;
+13   ConfigManager configMgr;
+14   
+15   DeviceConfig deviceCfg;
+16   unsigned long lastSampleTime = 0;
+17   unsigned long sequenceNum = 1;
+18   
+19   void setup() {
+20       Serial.begin(115200);
+21       delay(500);
+22   
+23       pinMode(PIN_ALERT_LED, OUTPUT);
+24       digitalWrite(PIN_ALERT_LED, LOW);
+25   
+26       Serial.println("\n[SYS] Запуск IoT-клієнта Weather Modules System...");
+27   
+28       configMgr.begin();
+29       deviceCfg = configMgr.load();
+30       configMgr.printConfig(deviceCfg);
+31   
+32       sensors.begin();
+33   
+34       if (network.connectWiFi(deviceCfg.wifiSsid, deviceCfg.wifiPass)) {
+35           network.syncTime();
+36       }
+37   }
+38   
+39   void loop() {
+40       bool shouldReboot = false;
+41       configMgr.handleSerialCommand(deviceCfg, shouldReboot);
+42       if (shouldReboot) {
+43           delay(300);
+44           ESP.restart();
+45       }
+46   
+47       unsigned long now = millis();
+48       if (now - lastSampleTime < deviceCfg.intervalMs) {
+49           return;
+50       }
+51       lastSampleTime = now;
+52   
+53       // Зчитування даних із датчиків
+54       RawSensorData raw = sensors.read();
+55       if (!raw.valid) {
+56           Serial.println("[SENSOR] Помилка зчитування DHT22, повтор у наступному циклі.");
+57           return;
+58       }
+59   
+60       // Математична обробка (ковзне середнє + точка роси + локальні аномалії)
+61       String ts = network.getIsoTimestamp();
+62       TelemetryPacket pkt = processor.process(raw, deviceCfg.deviceId, ts, sequenceNum++);
+63   
+64       digitalWrite(PIN_ALERT_LED, pkt.localAlert ? HIGH : LOW);
+65   
+66       Serial.printf(
+67           "[DATA] #%lu T=%.2f°C, RH=%.2f%%, P=%.2f гПа, Td=%.2f°C, Alert=%s\r\n",
+68           sequenceNum - 1,
+69           pkt.temperature,
+70           pkt.humidity,
+71           pkt.pressureHpa,
+72           pkt.dewPoint,
+73           pkt.localAlert ? "YES" : "NO"
+74       );
+75   
+76       // Збереження у кільцевий буфер перед відправкою
+77       buffer.push(pkt);
+78   
+79       // Спроба відправити увесь буфер на FastAPI
+80       if (!network.isConnected()) {
+81           Serial.printf("[NET] Немає Wi-Fi. У буфері: %u пакетів.\r\n", static_cast<unsigned>(buffer.size()));
+82           network.connectWiFi(deviceCfg.wifiSsid, deviceCfg.wifiPass, 5000);
+83       }
+84   
+85       if (network.isConnected() && !buffer.isEmpty()) {
+86           TelemetryPacket batch[MAX_BUFFER_SIZE];
+87           size_t count = buffer.copyAll(batch, MAX_BUFFER_SIZE);
+88           int httpCode = -1;
+89   
+90           if (network.sendBatch(deviceCfg.serverUrl, deviceCfg.apiKey, batch, count, httpCode)) {
+91               Serial.printf("[SYNC] Успішно доставлено %u пакет(ів). Буфер очищено.\r\n", static_cast<unsigned>(count));
+92               buffer.clear();
+93           } else {
+94               Serial.printf("[SYNC] Помилка доставки (код %d). У буфері залишається %u пакет(ів).\r\n",
+95                             httpCode, static_cast<unsigned>(buffer.size()));
+96           }
+97       }
+98   
+99       // Режим енергозбереження
+100      if (deviceCfg.lowPowerMode && buffer.isEmpty()) {
+101          Serial.printf("[PWR] Перехід у Deep Sleep на %lu мс...\r\n", deviceCfg.intervalMs);
+102          esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(deviceCfg.intervalMs) * 1000ULL);
+103          esp_deep_sleep_start();
+104      }
+105  }
+28
+
+
